@@ -140,6 +140,7 @@ export interface RibbonBarProps {
   readonly onImport3dFile?: (file: File) => void;
   readonly onOpenNormsModal?: () => void;
   readonly onExportStl?: () => void;
+  readonly onExportFusion360Python?: () => void;
   readonly onExportOrderPackage?: () => void;
   readonly onOpenCncSenderModal?: () => void;
   readonly transformGizmoActive?: boolean;
@@ -150,6 +151,7 @@ export interface RibbonBarProps {
   readonly onOpenVariantCompareModal?: () => void;
   readonly sunPathEnabled?: boolean;
   readonly onToggleSunPathPanel?: () => void;
+  readonly onOpenAiStudioHub?: () => void;
 }
 
 /**
@@ -388,6 +390,24 @@ export function RibbonBar(props: RibbonBarProps) {
               <span>Engineering Copilot</span>
             </button>
           </CadTooltip>
+
+          {props.onOpenAiStudioHub && (
+            <CadTooltip
+              title="AI Studio & Cloud SQL Hub"
+              description="Aktivní free-tier nástroje: Chat, Decisions Audit, Hlas & Překlad živě, Web & Mapy, Dokumenty, Sémantické hledání, Vrstvy SVG a Cloud SQL."
+            >
+              <button
+                type="button"
+                data-testid="ribbon-ai-hub-btn"
+                onClick={props.onOpenAiStudioHub}
+                title="Otevřít AI Studio & Cloud SQL Hub"
+                className="flex cursor-pointer items-center gap-1 border border-[#10b981]/60 bg-[#0d241c] px-2 py-0.5 text-[10.5px] font-semibold text-[#6ee7b7] hover:bg-[#10b981] hover:text-[#042f2e] transition-colors"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>AI &amp; SQL Hub</span>
+              </button>
+            </CadTooltip>
+          )}
 
           {props.livePriceLabel && props.onOpenQuoteModal && (
             <CadTooltip
@@ -1381,6 +1401,33 @@ export function RibbonBar(props: RibbonBarProps) {
               </CadTooltip>
             )}
 
+            {props.onExportFusion360Python && (
+              <CadTooltip
+                title="Exportovat skript pro Fusion 360 (.py)"
+                shortcut="Shift+S"
+                description="Stáhne čistý parametrický skript Cortizo_IZOS_Assembly.py se 45° pokosy rámu/křídla, 90° lištami, EPDM těsněním, aktuálním sklem IZOS a 4 rohovými L-spojkami."
+                stepByStep={[
+                  'Klikněte pro stažení souboru Cortizo_IZOS_Assembly.py.',
+                  'V Autodesk Fusion 360 stiskněte Shift + S (Scripts and Add-Ins).',
+                  'Na kartě Scripts přidejte stažený soubor (+), vyberte jej a klikněte Run.',
+                ]}
+                proTip="Skript vytvoří userParameters v mm i dialog s BOM a objednávkou do IZOSu."
+              >
+                <button
+                  type="button"
+                  data-testid="export-fusion360-python-btn"
+                  title="Exportovat skript pro Fusion 360 (.py)"
+                  onClick={props.onExportFusion360Python}
+                  className="flex cursor-pointer flex-col items-center justify-center p-1 text-[10px] font-semibold text-[#fde68a] hover:bg-[#202530] hover:text-[#fbbf24] transition-colors"
+                >
+                  <div className="flex h-7 w-7 items-center justify-center bg-[#241c10] border border-[#f59e0b]/60">
+                    <Code2 className="h-4 w-4 text-[#fbbf24]" />
+                  </div>
+                  <span className="mt-0.5">Fusion <ShortcutBadge code=".py" /></span>
+                </button>
+              </CadTooltip>
+            )}
+
             {props.onExportOrderPackage && (
               <div className="hidden 2xl:inline-flex">
                 <CadTooltip
@@ -1498,6 +1545,19 @@ export function RibbonBar(props: RibbonBarProps) {
                     <Code2 className="h-3.5 w-3.5 text-[#94a3b8]" />
                     <span>Fusion Python API</span>
                   </button>
+                  {props.onExportFusion360Python && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onExportFusion360Python?.();
+                        setMoreMenuOpen(false);
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-[#fde68a] hover:bg-[#241c10] hover:text-[#fbbf24]"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[#fbbf24]" />
+                      <span>Exportovat skript pro Fusion 360 (.py)</span>
+                    </button>
+                  )}
                   {props.onExportOrderPackage && (
                     <button
                       type="button"

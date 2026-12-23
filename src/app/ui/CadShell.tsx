@@ -54,6 +54,7 @@ import {
   type CortizoKernelParameters,
 } from '../cortizoCadKernelEngine';
 import { CortizoAiAssistant } from './CortizoAiAssistant';
+import { CortizoAiStudioHub } from './CortizoAiStudioHub';
 import { ManufacturingReleaseModal } from './ManufacturingReleaseModal';
 import {
   FusionSuiteStudioModal,
@@ -100,6 +101,7 @@ import {
 } from '../../engineering/CommercialPricingEngine';
 import {
   exportCompleteOrderPackage,
+  exportFusion360PythonScript,
   exportSceneToBinarySTL,
   parseFcadProject,
   serializeFcadProject,
@@ -241,6 +243,7 @@ export function CadShell() {
   const [cncModalInitialTab, setCncModalInitialTab] = useState<CncModalTab>('saw');
   const [isMrpModalOpen, setIsMrpModalOpen] = useState(false);
   const [isAiAssistantOpen, setIsAiAssistantOpen] = useState(false);
+  const [isAiHubOpen, setIsAiHubOpen] = useState(false);
   const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
   const [isProfileSectionModalOpen, setIsProfileSectionModalOpen] = useState(false);
   const [isQuoteModalOpen, setIsQuoteModalOpen] = useState(false);
@@ -720,6 +723,7 @@ export function CadShell() {
         setIsLaserSurveyOpen(false);
         setIsVariantCompareOpen(false);
         setIsSunPanelOpen(false);
+        setIsAiHubOpen(false);
         if (transformGizmoMode !== 'off') {
           sceneManagerRef.current?.setTransformGizmoMode('off');
           setTransformGizmoMode('off');
@@ -849,6 +853,26 @@ export function CadShell() {
       }
     } catch (err) {
       setStatusMessage(`Chyba exportu výrobní složky: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleExportFusion360Python = async () => {
+    try {
+      const res = await exportFusion360PythonScript(params);
+      if (res.saved) {
+        useDiagnosticsStore.getState().pushToast({
+          level: 'success',
+          title: 'Skript Fusion 360 (.py) stažen',
+          message: `${res.pathOrFilename} — spusťte ve Fusionu: Shift + S -> Scripts -> Run`,
+        });
+        setStatusMessage(
+          `Skript pro Fusion 360 exportován: ${res.pathOrFilename} (Shift + S -> Scripts -> Run).`,
+        );
+      }
+    } catch (err) {
+      setStatusMessage(
+        `Chyba exportu skriptu pro Fusion 360: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   };
 
@@ -1415,6 +1439,7 @@ export function CadShell() {
             onOpenPythonModal={() => openCncWithTab('python')}
             onOpenMrpModal={() => setIsMrpModalOpen(true)}
             onOpenAiAssistant={() => setIsAiAssistantOpen((o) => !o)}
+            onOpenAiStudioHub={() => setIsAiHubOpen((o) => !o)}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
             onUndo={handleUndo}
@@ -1462,6 +1487,7 @@ export function CadShell() {
             onImport3dFile={handleImport3dFile}
             onOpenNormsModal={() => setIsNormsModalOpen(true)}
             onExportStl={() => void handleExportStl()}
+            onExportFusion360Python={() => void handleExportFusion360Python()}
             onExportOrderPackage={() => void handleExportOrderPackage()}
             onOpenCncSenderModal={() => void handleOpenCncSender()}
             transformGizmoActive={transformGizmoMode !== 'off'}
@@ -1955,6 +1981,15 @@ export function CadShell() {
         onOpenMrpModal={() => setIsMrpModalOpen(true)}
         onOpenPythonModal={() => openCncWithTab('python')}
         onResetRecover={handleResetAndRecover}
+      />
+
+      <CortizoAiStudioHub
+        isOpen={isAiHubOpen}
+        onClose={() => setIsAiHubOpen(false)}
+        params={params}
+        projectName={activeProjectName}
+        clientName={activeClientName}
+        onApplyParams={handleApplyParams}
       />
 
       {/* 11. Plovoucí konfigurační dialogy a MRP balíček */}

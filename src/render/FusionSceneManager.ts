@@ -126,7 +126,7 @@ function detectSoftwareGl(): boolean {
     gl.getExtension('WEBGL_lose_context')?.loseContext();
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -170,6 +170,7 @@ export class FusionSceneManager {
   private renderPass: RenderPass | null = null;
   private gtaoPass: GTAOPass | null = null;
   private outputPass: OutputPass | null = null;
+  private postProcessingFailed = false;
 
   // Lighting & background
   private keyLight!: THREE.DirectionalLight;
@@ -368,6 +369,7 @@ export class FusionSceneManager {
       const theme = resolveViewportThemeSpec(this.activeViewportTheme);
       this.setupLighting(theme);
       this.disposePostProcessing();
+      this.postProcessingFailed = false;
       if (!this.isSoftwareGl) {
         this.setupPostProcessing(
           this.container.clientWidth || 800,
@@ -508,44 +510,75 @@ export class FusionSceneManager {
   }
 
   private setupPostProcessing(width: number, height: number): void {
-    if (this.isSoftwareGl) return;
-    const composer = new EffectComposer(this.renderer);
-    composer.setPixelRatio(this.performanceGuard.getQualitySettings().pixelRatio);
-    composer.setSize(width, height);
+    if (
+      this.isSoftwareGl ||
+      this.postProcessingFailed ||
+      width <= 0 ||
+      height <= 0 ||
+      !this.renderer.capabilities.isWebGL2
+    ) {
+      return;
+    }
 
-    const renderPass = new RenderPass(this.scene, this.activeCamera);
-    composer.addPass(renderPass);
+    let composer: EffectComposer | null = null;
+    let renderPass: RenderPass | null = null;
+    let gtaoPass: GTAOPass | null = null;
+    let outputPass: OutputPass | null = null;
 
-    const gtaoPass = new GTAOPass(this.scene, this.activeCamera, width, height);
-    gtaoPass.output = GTAOPass.OUTPUT.Default;
-    gtaoPass.blendIntensity = 0.72;
-    gtaoPass.updateGtaoMaterial({
-      radius: 16,
-      distanceExponent: 1.5,
-      thickness: 1.2,
-      distanceFallOff: 1.0,
-      scale: 1.0,
-      samples: 16,
-      screenSpaceRadius: true,
-    });
-    gtaoPass.updatePdMaterial({
-      lumaPhi: 10,
-      depthPhi: 2,
-      normalPhi: 3,
-      radius: 4,
-      radiusExponent: 1,
-      rings: 2,
-      samples: 16,
-    });
-    composer.addPass(gtaoPass);
+    try {
+      composer = new EffectComposer(this.renderer);
+      composer.setPixelRatio(this.performanceGuard.getQualitySettings().pixelRatio);
+      composer.setSize(width, height);
 
-    const outputPass = new OutputPass();
-    composer.addPass(outputPass);
+      renderPass = new RenderPass(this.scene, this.activeCamera);
+      composer.addPass(renderPass);
 
-    this.composer = composer;
-    this.renderPass = renderPass;
-    this.gtaoPass = gtaoPass;
-    this.outputPass = outputPass;
+      gtaoPass = new GTAOPass(this.scene, this.activeCamera, width, height);
+      gtaoPass.output = GTAOPass.OUTPUT.Default;
+      gtaoPass.blendIntensity = 0.72;
+      gtaoPass.updateGtaoMaterial({
+        radius: 16,
+        distanceExponent: 1.5,
+        thickness: 1.2,
+        distanceFallOff: 1.0,
+        scale: 1.0,
+        samples: 16,
+        screenSpaceRadius: true,
+      });
+      gtaoPass.updatePdMaterial({
+        lumaPhi: 10,
+        depthPhi: 2,
+        normalPhi: 3,
+        radius: 4,
+        radiusExponent: 1,
+        rings: 2,
+        samples: 16,
+      });
+      composer.addPass(gtaoPass);
+
+      outputPass = new OutputPass();
+      composer.addPass(outputPass);
+
+      this.composer = composer;
+      this.renderPass = renderPass;
+      this.gtaoPass = gtaoPass;
+      this.outputPass = outputPass;
+    } catch (err) {
+      console.warn(
+        '[FusionSceneManager] GTAO/EffectComposer init failed — falling back to direct WebGL renderer:',
+        err,
+      );
+      try {
+        renderPass?.dispose();
+        gtaoPass?.dispose();
+        outputPass?.dispose();
+        composer?.dispose();
+      } catch {
+        // Ignore cleanup errors on failed WebGL render targets
+      }
+      this.disposePostProcessing();
+      this.postProcessingFailed = true;
+    }
   }
 
   private disposePostProcessing(): void {
@@ -3889,10 +3922,16 @@ export class FusionSceneManager {
     }
 
     this.renderer.setSize(width, height);
-    if (this.composer) {
-      this.composer.setPixelRatio(this.performanceGuard.getQualitySettings().pixelRatio);
-      this.composer.setSize(width, height);
-      this.gtaoPass?.setSize(width, height);
+    if (this.composer && !this.postProcessingFailed && width > 0 && height > 0) {
+      try {
+        this.composer.setPixelRatio(this.performanceGuard.getQualitySettings().pixelRatio);
+        this.composer.setSize(width, height);
+        this.gtaoPass?.setSize(width, height);
+      } catch (err) {
+        console.warn('[FusionSceneManager] Composer resize failed — disabling GTAO fallback:', err);
+        this.disposePostProcessing();
+        this.postProcessingFailed = true;
+      }
     }
     this.labelRenderer.setSize(width, height);
     this.requestRender(2);
@@ -3999,11 +4038,24 @@ export class FusionSceneManager {
         this.controls.update();
         const quality = this.performanceGuard.getQualitySettings();
         const useComposer =
-          !this.isSoftwareGl && this.composer !== null && quality.qualityMode !== 'eco';
+          !this.isSoftwareGl &&
+          !this.postProcessingFailed &&
+          this.composer !== null &&
+          quality.qualityMode !== 'eco';
         if (useComposer && this.composer) {
-          if (this.renderPass) this.renderPass.camera = this.activeCamera;
-          if (this.gtaoPass) this.gtaoPass.camera = this.activeCamera;
-          this.composer.render();
+          try {
+            if (this.renderPass) this.renderPass.camera = this.activeCamera;
+            if (this.gtaoPass) this.gtaoPass.camera = this.activeCamera;
+            this.composer.render();
+          } catch (err) {
+            console.warn(
+              '[FusionSceneManager] Composer render failed — falling back to direct WebGL renderer:',
+              err,
+            );
+            this.disposePostProcessing();
+            this.postProcessingFailed = true;
+            this.renderer.render(this.scene, this.activeCamera);
+          }
         } else {
           this.renderer.render(this.scene, this.activeCamera);
         }
