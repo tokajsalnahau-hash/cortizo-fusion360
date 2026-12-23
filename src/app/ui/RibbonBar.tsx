@@ -152,6 +152,10 @@ export interface RibbonBarProps {
   readonly sunPathEnabled?: boolean;
   readonly onToggleSunPathPanel?: () => void;
   readonly onOpenAiStudioHub?: () => void;
+  readonly onOpenCfdWizard?: () => void;
+  readonly onOpenGraphicsDiag?: () => void;
+  readonly onOpenPythonMcp?: () => void;
+  readonly onOpenRule1Guide?: () => void;
 }
 
 /**

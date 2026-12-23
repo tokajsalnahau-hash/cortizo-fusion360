@@ -33,6 +33,12 @@ import { LaserSurveyImportModal } from './LaserSurveyImportModal';
 import { VariantCompareModal } from './VariantCompareModal';
 import { Sketch2DEditor, type FinishedSketchProfile } from './Sketch2DEditor';
 import {
+  CfdSimScaleWizardModal,
+  GraphicsDiagnosticsModal,
+  FusionMcpPythonModal,
+  AssemblyRule1GuideModal,
+} from './FusionMasterModals';
+import {
   buildShapeFromSketch2D,
   executeExtrudeOperation,
   executeRevolveOperation,
@@ -252,6 +258,10 @@ export function CadShell() {
   const [isLaserSurveyOpen, setIsLaserSurveyOpen] = useState(false);
   const [laserDagSession, setLaserDagSession] = useState<CortizoAssociativeDagSession | null>(null);
   const [isVariantCompareOpen, setIsVariantCompareOpen] = useState(false);
+  const [isCfdWizardOpen, setIsCfdWizardOpen] = useState(false);
+  const [isGraphicsDiagOpen, setIsGraphicsDiagOpen] = useState(false);
+  const [isPythonMcpOpen, setIsPythonMcpOpen] = useState(false);
+  const [isRule1Open, setIsRule1Open] = useState(false);
   const [isSunPanelOpen, setIsSunPanelOpen] = useState(false);
   const [sunEnabled, setSunEnabled] = useState(false);
   const [sunSeason, setSunSeason] = useState<SunSeasonId>('summer');
@@ -1440,6 +1450,10 @@ export function CadShell() {
             onOpenMrpModal={() => setIsMrpModalOpen(true)}
             onOpenAiAssistant={() => setIsAiAssistantOpen((o) => !o)}
             onOpenAiStudioHub={() => setIsAiHubOpen((o) => !o)}
+            onOpenCfdWizard={() => setIsCfdWizardOpen(true)}
+            onOpenGraphicsDiag={() => setIsGraphicsDiagOpen(true)}
+            onOpenPythonMcp={() => setIsPythonMcpOpen(true)}
+            onOpenRule1Guide={() => setIsRule1Open(true)}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
             onUndo={handleUndo}
@@ -2384,6 +2398,27 @@ export function CadShell() {
         onOpenMrpModal={() => setIsMrpModalOpen(true)}
         onOpenHardwareModal={() => setIsHardwareModalOpen(true)}
         onExecuteDagAction={handleExecuteDagAction}
+      />
+
+      <CfdSimScaleWizardModal
+        isOpen={isCfdWizardOpen}
+        onClose={() => setIsCfdWizardOpen(false)}
+        params={params}
+      />
+      <GraphicsDiagnosticsModal
+        isOpen={isGraphicsDiagOpen}
+        onClose={() => setIsGraphicsDiagOpen(false)}
+        onNotify={(msg) => alert(msg)}
+      />
+      <FusionMcpPythonModal
+        isOpen={isPythonMcpOpen}
+        onClose={() => setIsPythonMcpOpen(false)}
+        params={params}
+        onNotify={(msg) => alert(msg)}
+      />
+      <AssemblyRule1GuideModal
+        isOpen={isRule1Open}
+        onClose={() => setIsRule1Open(false)}
       />
     </div>
   );
