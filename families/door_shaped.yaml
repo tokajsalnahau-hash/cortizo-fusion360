@@ -1,0 +1,61 @@
+schemaVersion: 1
+id: door_shaped
+name_cs: "Atypické dveře (tvarované a obloukové)"
+name_en: "Shaped & arched door"
+description_cs: "Atypické dveřní sestavy s nadsvětlíkem, šikmým nebo obloukovým rámem. Přesné kódy profilů, vůle a poloměry ohybu doplnit výhradně z katalogu."
+kinematics:
+  - swing_in_left
+  - swing_in_right
+  - swing_out_left
+  - swing_out_right
+requiredProfileRoles:
+  - frame
+  - sash
+  - glazing_bead
+  - threshold
+optionalProfileRoles:
+  - mullion
+  - transom
+  - adapter
+  - coupling
+  - meeting_stile
+requiredJointKinds:
+  - corner_45
+  - tee
+requiredSlots:
+  - sash.clearance
+  - sash.overlap
+  - glazing.edge_clearance
+  - glass.bite
+  - glass.size_tolerance
+  - bead.length_reduction
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - limit.max_sash_weight
+  - limit.max_dimension
+applicableSlots:
+  - sash.clearance
+  - sash.overlap
+  - glazing.edge_clearance
+  - glass.bite
+  - glass.size_tolerance
+  - bead.length_reduction
+  - mitre.cut_compensation
+  - tee.insertion_depth
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - frame.install_gap
+  - limit.max_sash_weight
+  - limit.max_dimension
+requiredOutputs:
+  - cutting_list
+  - glass_list
+  - hardware_prep
+  - bom
+requiredHardwareTypes:
+  - door_lock
+  - door_hinge

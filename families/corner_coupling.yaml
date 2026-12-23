@@ -1,0 +1,33 @@
+schemaVersion: 1
+id: corner_coupling
+name_cs: "Rohovníky a spojovníky sestav"
+name_en: "Corner posts & coupling profiles"
+description_cs: "Rohová napojení rámů (přímý úkos direct_mitre nebo rohový sloupek corner_post) a řadové spojovníky více okenních či dveřních jednotek. Odsazení sloupku a šířka spáry vyžadují údaje z katalogu."
+kinematics:
+  - fixed
+requiredProfileRoles:
+  - frame
+  - coupling
+optionalProfileRoles:
+  - corner_post
+  - adapter
+  - sill
+requiredJointKinds:
+  - corner_45
+requiredSlots:
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+applicableSlots:
+  - mitre.cut_compensation
+  - tee.insertion_depth
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - frame.install_gap
+requiredOutputs:
+  - cutting_list
+  - bom
+requiredHardwareTypes: []

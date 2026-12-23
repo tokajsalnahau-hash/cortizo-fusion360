@@ -1,0 +1,41 @@
+schemaVersion: 2
+slots:
+  - schemaVersion: 2
+    id: roof.rafter_clearance
+    kind: clearance
+    description_cs: "Dilatační a montážní vůle mezi střešní krokví a pozednicí či hřebenovým nosníkem."
+    unit: mm
+    axis: both
+    sides:
+      - top
+      - bottom
+      - all
+    families:
+      - roof_glazed
+      - window_fixed
+    dimensionRole: "zajišťuje montážní mezeru a dilataci hliníkových střešních nosníků"
+    consumers:
+      - formula.rafter_length
+      - output.exact_cuts
+    requiredFor:
+      - exact_cuts
+      - export_saw
+    allowNegative: false
+
+  - schemaVersion: 2
+    id: roof.gutter_overhang
+    kind: overlap
+    description_cs: "Přesah zasklení a přítlačné lišty do komory integrovaného okapového žlabu."
+    unit: mm
+    axis: height
+    sides:
+      - bottom
+    families:
+      - roof_glazed
+    dimensionRole: "zajišťuje bezpečný odtok vody ze skla přímo do sběrné komory okapu"
+    consumers:
+      - formula.roof_glass_height
+      - output.glass_order
+    requiredFor:
+      - glass_order
+    allowNegative: false

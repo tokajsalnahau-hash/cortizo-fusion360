@@ -1,0 +1,45 @@
+schemaVersion: 1
+id: roof_glazed
+name_cs: "Prosklená střecha a světlík"
+name_en: "Glazed roof & skylight"
+description_cs: "Pultové a sedlové prosklené střechy tvořené krokvemi, hřebenem a okapovým profilem. Statický posudek, sníh a vítr nejsou součástí geometrického výpočtu — vyžadují katalogové údaje a normy."
+kinematics:
+  - fixed
+requiredProfileRoles:
+  - rafter
+  - ridge
+  - eave
+  - glazing_bead
+optionalProfileRoles:
+  - frame
+  - transom
+  - adapter
+  - coupling
+  - stop
+requiredJointKinds:
+  - tee
+requiredSlots:
+  - glazing.edge_clearance
+  - glass.bite
+  - glass.size_tolerance
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - limit.max_dimension
+applicableSlots:
+  - glazing.edge_clearance
+  - glass.bite
+  - glass.size_tolerance
+  - bead.length_reduction
+  - tee.insertion_depth
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - limit.max_dimension
+requiredOutputs:
+  - cutting_list
+  - glass_list
+  - bom
+requiredHardwareTypes: []

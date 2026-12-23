@@ -1,0 +1,27 @@
+schemaVersion: 1
+id: hw_sliding_tandem_rollers
+name_cs: Tandemové nerezové pojezdové vozíky Cortizo COR 4200
+name_en: Cortizo Stainless Steel Tandem Sliding Rollers
+kind: roller_carriage
+compatibleFamilies:
+  - sliding
+  - lift_slide
+weightLimit_kg: 300
+dimensions_mm:
+  width: 18
+  height: 28
+  depth: 25
+  length: 120
+machiningOps:
+  - operation: milling_roller_housing
+    width_mm: 18
+    length_mm: 120
+    depth_mm: 28
+    position_from_bottom_mm: 50
+    diameter_mm: null
+source:
+  document: Cortizo COR 4200 Sliding Hardware Catalog
+  pages:
+    - 31
+    - 32
+  hash: null

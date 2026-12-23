@@ -1,0 +1,51 @@
+schemaVersion: 1
+id: window_shaped
+name_cs: "Atypické okno (tvarované a obloukové)"
+name_en: "Shaped & arched window"
+description_cs: "Atypické okenní sestavy (lichoběžník, štít, pravidelný n-úhelník, segmentový oblouk, půlkruh, kruh). Ohýbání profilů a viditelná šířka vyžadují údaje z katalogu Cortizo."
+kinematics:
+  - fixed
+  - tilt_turn_left
+  - tilt_turn_right
+requiredProfileRoles:
+  - frame
+  - glazing_bead
+optionalProfileRoles:
+  - sash
+  - mullion
+  - transom
+  - adapter
+  - sill
+  - coupling
+requiredJointKinds:
+  - corner_45
+requiredSlots:
+  - glazing.edge_clearance
+  - glass.bite
+  - glass.size_tolerance
+  - bead.length_reduction
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - limit.max_dimension
+applicableSlots:
+  - glazing.edge_clearance
+  - glass.bite
+  - glass.size_tolerance
+  - bead.length_reduction
+  - mitre.cut_compensation
+  - tee.insertion_depth
+  - sash.clearance
+  - sash.overlap
+  - stock.length
+  - saw.kerf
+  - cut.tolerance_length
+  - cut.tolerance_angle
+  - frame.install_gap
+  - limit.max_dimension
+requiredOutputs:
+  - cutting_list
+  - glass_list
+  - bom
+requiredHardwareTypes: []

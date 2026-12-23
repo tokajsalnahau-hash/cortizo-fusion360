@@ -1,0 +1,39 @@
+schemaVersion: 1
+id: hw_cortizo_301052_lock
+name_cs: Vícebodový bezpečnostní zámek Cortizo 301052
+name_en: Cortizo 301052 Multi-point Security Lock
+kind: door_lock
+compatibleFamilies:
+  - door_hinged
+  - balcony_door
+weightLimit_kg: 220
+dimensions_mm:
+  width: 24
+  height: 55
+  depth: 55
+  length: 2170
+machiningOps:
+  - operation: milling_lock_faceplate
+    width_mm: 24
+    length_mm: 2170
+    depth_mm: 3.5
+    position_from_bottom_mm: null
+    diameter_mm: null
+  - operation: drill_euro_cylinder
+    diameter_mm: 17
+    depth_mm: 55
+    position_from_bottom_mm: 1050
+    width_mm: null
+    length_mm: null
+  - operation: drill_handle_spindle
+    diameter_mm: 8
+    depth_mm: 55
+    position_from_bottom_mm: 1142
+    width_mm: null
+    length_mm: null
+source:
+  document: Cortizo Millennium Plus Hardware Catalog
+  pages:
+    - 56
+    - 57
+  hash: null

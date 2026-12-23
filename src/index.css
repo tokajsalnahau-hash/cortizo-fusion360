@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", Consolas, "Courier New", monospace;
+}
+
+:root {
+  --fusion-dark-canvas: #16191f;
+  --fusion-dark-appbar: #14161c;
+  --fusion-dark-ribbon: #1c2027;
+  --fusion-dark-panel: #20242d;
+  --fusion-dark-panel-hover: #282d38;
+  --fusion-dark-border: #2d3340;
+  --fusion-dark-border-bright: #3c4456;
+  --fusion-blue: #0098ff;
+  --fusion-blue-hover: #1aa3ff;
+  --fusion-orange: #ff7f00;
+  --fusion-text-title: #f1f5f9;
+  --fusion-text-body: #cbd5e1;
+  --fusion-text-muted: #8492a6;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    border-radius: 0 !important; /* Striktně ostré hrany bez zaoblení jako originální Fusion 360 */
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #14161c;
+    color: #cbd5e1;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Vynucení tmavého vzhledu formulářových prvků bez nativních okrajů */
+  input,
+  select,
+  textarea {
+    background-color: #181c23;
+    color: #e2e8f0;
+    border: 1px solid #2d3340;
+    outline: none;
+    border-radius: 0 !important;
+  }
+
+  input:focus,
+  select:focus,
+  textarea:focus {
+    border-color: #0098ff;
+  }
+}
+
+/* Fusion 360 Dark Scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+  background-color: #14161c;
+}
+
+::-webkit-scrollbar-track {
+  background-color: #181c23;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #333a48;
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #0098ff;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    width: 100% !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  [data-testid="fusion360-cad-shell"] {
+    height: auto !important;
+    width: 100% !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  [data-testid="fusion360-viewport-canvas"],
+  [data-testid="fusion360-properties-inspector"],
+  header,
+  aside,
+  nav {
+    display: none !important;
+  }
+}

@@ -1,0 +1,26 @@
+schemaVersion: 1
+id: hw_door_hinge_hahn
+name_cs: Zátěžové dveřní panty Dr. Hahn / WALA
+name_en: Heavy Duty Door Hinges Dr. Hahn / WALA
+kind: door_hinge
+compatibleFamilies:
+  - door_hinged
+weightLimit_kg: 200
+dimensions_mm:
+  width: 32
+  height: 90
+  depth: 45
+  length: 140
+machiningOps:
+  - operation: drill_hinge_anchor_holes
+    diameter_mm: 11
+    depth_mm: 45
+    position_from_bottom_mm: 350
+    width_mm: null
+    length_mm: null
+source:
+  document: Cortizo Millennium Plus Hardware Catalog
+  pages:
+    - 62
+    - 63
+  hash: null
