@@ -1,0 +1,27 @@
+[package]
+name = "cortizo_izos_cad_studio"
+version = "2.4.0"
+description = "Cortizo & IZOS CAD/CAM Studio — Parametrické 3D modelování, statika skel a CNC postprocesor"
+authors = ["Cortizo Engineering CZ"]
+license = "Proprietary"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+serialport = "4"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

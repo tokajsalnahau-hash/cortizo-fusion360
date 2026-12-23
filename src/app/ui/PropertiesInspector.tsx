@@ -14,12 +14,30 @@ import {
   Bot,
   Code2,
   FileText,
+  FolderOpen,
+  Save,
+  Scale,
+  Wrench as WrenchIcon,
 } from 'lucide-react';
 import type { CzechSnowZoneId, FootprintShape, WinterGardenParams } from '../../render/FusionSceneManager';
+import {
+  buildAutoFixedIzosParams,
+  validateIzosGlazingStructure,
+} from '../../engine/IzosStaticValidator';
+import { evaluateFullCzechNorms } from '../../engineering/CzechNormsEngine';
+import {
+  IZOS_GLASS_CATALOG,
+  VIEWPORT_THEMES,
+  resolveIzosGlassSpec,
+  resolveViewportThemeSpec,
+  type IzosGlassId,
+  type ViewportThemeId,
+} from '../../render/izoGlassCatalog';
 import {
   CZECH_SNOW_MAP_CSN_730035,
   calculateFemSnowLoadDeflection,
   calculateThermalBridgeAnalysis,
+  computeFootprintGeometryMetrics,
   validateCamAndMrpIntegrity,
   optimizeCuttingAgainstRemnants,
   type FemSnowLoadAnalysis,
@@ -102,6 +120,11 @@ interface PropertiesInspectorProps {
   readonly onOpenAiAssistant: () => void;
   readonly onOpenProfileSections?: () => void;
   readonly onOpenQuoteModal?: () => void;
+  readonly onOpenNormsModal?: () => void;
+  readonly explodeRatio?: number;
+  readonly onChangeExplode?: (ratio: number) => void;
+  readonly onSaveFcadProject?: () => void;
+  readonly onOpenFcadProject?: () => void;
   readonly selectedPartId: string | null;
   readonly selectedPartBoundsMm?: {
     readonly widthMm: number;
@@ -110,6 +133,7 @@ interface PropertiesInspectorProps {
     readonly materialName: string;
     readonly triangleCount: number;
   } | null;
+  readonly widthPx?: number;
 }
 
 /**
@@ -125,8 +149,14 @@ export function PropertiesInspector({
   onOpenAiAssistant,
   onOpenProfileSections,
   onOpenQuoteModal,
+  onOpenNormsModal,
+  explodeRatio = 0,
+  onChangeExplode,
+  onSaveFcadProject,
+  onOpenFcadProject,
   selectedPartId,
   selectedPartBoundsMm,
+  widthPx = 288,
 }: PropertiesInspectorProps) {
   const [isOpen, setIsOpen] = useState(true);
   const [pscQuery, setPscQuery] = useState('');
@@ -152,6 +182,16 @@ export function PropertiesInspector({
   const femAnalysis: FemSnowLoadAnalysis = calculateFemSnowLoadDeflection(params);
   const thermalAnalysis: ThermalBridgeAnalysis = calculateThermalBridgeAnalysis(params);
   const integrityReport = validateCamAndMrpIntegrity(params);
+  const footprintMetrics = computeFootprintGeometryMetrics(params);
+  const wallGlassSpec = resolveIzosGlassSpec(params.glassTint, params.glassType, 'wall');
+  const roofGlassSpec = resolveIzosGlassSpec(params.roofGlassTint, params.glassType, 'roof');
+  const activeThemeSpec = resolveViewportThemeSpec(params.viewportTheme);
+  const totalGlassWeightKg = Math.round(
+    footprintMetrics.wallGlassAreaM2 * wallGlassSpec.weightKgM2 +
+      footprintMetrics.roofGlassAreaM2 * roofGlassSpec.weightKgM2,
+  );
+  const izosValidation = validateIzosGlazingStructure(params);
+  const csnReport = evaluateFullCzechNorms(params);
   const remnantPlan = optimizeCuttingAgainstRemnants([
     { id: '1', profileCode: 'cor-70', lengthMm: params.widthMm },
     { id: '2', profileCode: 'cor-roof', lengthMm: femAnalysis.rafterSpanMm },
@@ -170,7 +210,7 @@ export function PropertiesInspector({
       className={`pointer-events-auto absolute top-[108px] right-3 z-30 transition-transform duration-200 select-none font-sans text-xs ${
         isOpen ? 'translate-x-0' : 'translate-x-[calc(100%+12px)]'
       }`}
-      style={{ width: 288 }}
+      style={{ width: widthPx }}
     >
       {/* Tlačítko pro sbalení / rozbalení panelu na levém okraji */}
       <button
@@ -435,6 +475,114 @@ export function PropertiesInspector({
                   </select>
                 </div>
 
+                {/* Stěnové zasklení IZOS */}
+                <div className="space-y-1 border border-[#2d3340] bg-[#14161c] p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold text-[#e2e8f0]">Stěnové sklo IZOS</span>
+                    <span
+                      className="inline-block h-3 w-5 border border-white/25"
+                      style={{ backgroundColor: wallGlassSpec.swatchHex }}
+                      title={wallGlassSpec.name}
+                    />
+                  </div>
+                  <select
+                    aria-label="Stěnové sklo IZOS"
+                    value={wallGlassSpec.id}
+                    onChange={(e) =>
+                      onUpdateParams({ glassTint: e.target.value as IzosGlassId })
+                    }
+                    className="w-full border border-[#2d3340] bg-[#181b22] px-1.5 py-1 text-[10.5px] text-[#0098ff] focus:border-[#0098ff] focus:outline-none"
+                  >
+                    {IZOS_GLASS_CATALOG.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.shortName} (Ug {g.ug} · Lt {g.lt}% · g {g.g}%)
+                      </option>
+                    ))}
+                  </select>
+                  <div className="font-mono text-[9.5px] text-[#94a3b8] leading-snug">
+                    {wallGlassSpec.composition}
+                  </div>
+                </div>
+
+                {/* Střešní zasklení IZOS */}
+                <div className="space-y-1 border border-[#2d3340] bg-[#14161c] p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold text-[#e2e8f0]">Střešní sklo IZOS</span>
+                    <span
+                      className="inline-block h-3 w-5 border border-white/25"
+                      style={{ backgroundColor: roofGlassSpec.swatchHex }}
+                      title={roofGlassSpec.name}
+                    />
+                  </div>
+                  <select
+                    aria-label="Střešní sklo IZOS"
+                    value={roofGlassSpec.id}
+                    onChange={(e) =>
+                      onUpdateParams({ roofGlassTint: e.target.value as IzosGlassId })
+                    }
+                    className="w-full border border-[#2d3340] bg-[#181b22] px-1.5 py-1 text-[10.5px] text-[#0098ff] focus:border-[#0098ff] focus:outline-none"
+                  >
+                    {IZOS_GLASS_CATALOG.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.shortName} (Ug {g.ug} · Lt {g.lt}% · g {g.g}%)
+                      </option>
+                    ))}
+                  </select>
+                  <div className="font-mono text-[9.5px] text-[#94a3b8] leading-snug">
+                    {roofGlassSpec.composition}
+                  </div>
+                </div>
+
+                {/* Souhrn parametrů skel IZOS & hmotnost */}
+                <div className="grid grid-cols-3 gap-1 border border-[#2d3340] bg-[#14161c] p-1.5 text-center font-mono text-[9.5px]">
+                  <div>
+                    <div className="text-[#64748b]">Ug stěna/střecha</div>
+                    <div className="font-bold text-[#10b981]">
+                      {wallGlassSpec.ug}/{roofGlassSpec.ug}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#64748b]">Lt / g střecha</div>
+                    <div className="font-bold text-[#38bdf8]">
+                      {roofGlassSpec.lt}% / {roofGlassSpec.g}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#64748b]">Hmotnost skel</div>
+                    <div className="font-bold text-[#f1f5f9]">{totalGlassWeightKg} kg</div>
+                  </div>
+                </div>
+
+                {/* Barevné téma pracovní plochy */}
+                <div className="space-y-1 border border-[#2d3340] bg-[#14161c] p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold text-[#e2e8f0]">Téma 3D plochy</span>
+                    <span className="font-mono text-[9.5px] text-[#0098ff]">
+                      {activeThemeSpec.labelCs}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {Object.values(VIEWPORT_THEMES).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onUpdateParams({ viewportTheme: t.id as ViewportThemeId })}
+                        className={`flex cursor-pointer items-center gap-1.5 border px-1.5 py-1 text-left text-[10px] transition-colors ${
+                          activeThemeSpec.id === t.id
+                            ? 'border-[#0098ff] bg-[#1c2536] font-bold text-[#0098ff]'
+                            : 'border-[#2d3340] bg-[#181b22] text-[#cbd5e1] hover:border-[#0098ff]/60'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 border border-white/30"
+                          style={{ backgroundColor: t.swatchHex }}
+                        />
+                        <span className="truncate">{t.labelCs}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between pt-1 border-t border-[#2d3340]/60">
                   <span className="text-[#94a3b8]">Sklon střechy:</span>
                   <span className="font-mono font-semibold text-[#e2e8f0]">{femAnalysis.roofPitchDeg}°</span>
@@ -456,7 +604,7 @@ export function PropertiesInspector({
             {sections.kinematics && (
               <div className="space-y-2 p-3 text-[11px]">
                 <div className="flex items-center justify-between">
-                  <span className="text-[#94a3b8]">3D Fasáda domu &amp; terasa:</span>
+                  <span className="text-[#94a3b8]">Zobrazit dům a přesah střechy:</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -473,6 +621,75 @@ export function PropertiesInspector({
                     {params.houseContext ? 'ZAPNUTO' : 'VYPNUTO'}
                   </button>
                 </div>
+
+                {params.houseContext && (
+                  <div className="space-y-2 border border-[#2d3340] bg-[#14161c] p-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10.5px] text-[#cbd5e1]">
+                        Detail spáry ČSN 74 6077
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateParams({ showJointDetail: !(params.showJointDetail !== false) })
+                        }
+                        className={`cursor-pointer border px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                          params.showJointDetail !== false
+                            ? 'border-[#d99b26] bg-[#d99b26]/20 text-[#fbbf24]'
+                            : 'border-[#2d3340] bg-[#181b22] text-[#94a3b8]'
+                        }`}
+                      >
+                        {params.showJointDetail !== false ? 'ZAPNUTO' : 'VYPNUTO'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[9px] text-[#94a3b8]">
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 bg-[#d99b26]" />Purenit</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 bg-[#22262e] border border-white/20" />EPDM</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 bg-[#ffe066]" />Izolace</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 bg-[#e63946]" />Parozábr.</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 bg-[#4a90e2]" />Okapnice</span>
+                    </div>
+
+                    <div>
+                      <div className="mb-0.5 flex justify-between text-[10px]">
+                        <span className="text-[#94a3b8]">Zateplení fasády ETICS:</span>
+                        <span className="font-mono text-[#f2e8a6]">
+                          {params.eticsThicknessMm ?? 160} mm
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="250"
+                        step="10"
+                        value={params.eticsThicknessMm ?? 160}
+                        onChange={(e) => onUpdateParams({ eticsThicknessMm: Number(e.target.value) })}
+                        className="h-1.5 w-full cursor-pointer accent-[#0098ff]"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="mb-0.5 flex justify-between text-[10px]">
+                        <span className="text-[#94a3b8]">Výška římsy střechy domu:</span>
+                        <span className="font-mono text-[#38bdf8]">
+                          {Math.max(params.ridgeHeightMm + 180, params.houseEaveHeightMm ?? params.ridgeHeightMm + 580)} mm
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={params.ridgeHeightMm + 180}
+                        max={params.ridgeHeightMm + 2200}
+                        step="50"
+                        value={Math.max(
+                          params.ridgeHeightMm + 180,
+                          params.houseEaveHeightMm ?? params.ridgeHeightMm + 580,
+                        )}
+                        onChange={(e) => onUpdateParams({ houseEaveHeightMm: Number(e.target.value) })}
+                        className="h-1.5 w-full cursor-pointer accent-[#0098ff]"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between">
                   <span className="text-[#94a3b8]">LED osvětlení krokví:</span>
@@ -549,6 +766,75 @@ export function PropertiesInspector({
                     className="h-1.5 w-full cursor-pointer accent-[#0098ff]"
                   />
                 </div>
+
+                {onChangeExplode && (
+                  <div className="border-t border-[#2d3340] pt-2">
+                    <div className="mb-0.5 flex justify-between text-[10.5px]">
+                      <span className="text-[#94a3b8]">Rozpad sestavy (Explode):</span>
+                      <span className="font-mono text-[#38bdf8]">{Math.round(explodeRatio * 100)} %</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={Math.round(explodeRatio * 100)}
+                      onChange={(e) => onChangeExplode(Number(e.target.value) / 100)}
+                      className="h-1.5 w-full cursor-pointer accent-[#38bdf8]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* SEKCE 1B: IZOS Statika & Bezpečnost skel + Auto-Fix */}
+          <div className="border-b border-[#2d3340] bg-[#161a22] p-3 text-[11px] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold uppercase tracking-wider text-[10px] text-[#cbd5e1]">
+                IZOS Statika &amp; Bezpečnost
+              </span>
+              <span
+                className={`border px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                  izosValidation.overallSeverity === 'ok'
+                    ? 'border-[#10b981]/50 bg-[#10b981]/15 text-[#34d399]'
+                    : izosValidation.overallSeverity === 'warning'
+                      ? 'border-[#f59e0b]/50 bg-[#f59e0b]/15 text-[#fbbf24]'
+                      : 'border-[#ef4444]/60 bg-[#ef4444]/15 text-[#fca5a5]'
+                }`}
+              >
+                {izosValidation.overallSeverity === 'ok'
+                  ? 'IZOS OK'
+                  : izosValidation.overallSeverity === 'warning'
+                    ? 'VAROVÁNÍ'
+                    : 'KRITICKÉ'}
+              </span>
+            </div>
+            <div className="flex justify-between font-mono text-[10px] text-[#94a3b8]">
+              <span>Max tabule: {izosValidation.maxPanelAreaM2} m²</span>
+              <span>Max váha: {izosValidation.maxSinglePaneWeightKg} kg</span>
+            </div>
+            {izosValidation.alertsCs.length > 0 && (
+              <div className="space-y-1">
+                {izosValidation.alertsCs.map((a) => (
+                  <div
+                    key={a.code}
+                    className={`border p-1.5 text-[10px] leading-snug ${
+                      a.severity === 'critical'
+                        ? 'border-[#ef4444]/50 bg-[#261419] text-[#fca5a5]'
+                        : 'border-[#f59e0b]/40 bg-[#241c10] text-[#fde68a]'
+                    }`}
+                  >
+                    {a.messageCs}
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => onUpdateParams(buildAutoFixedIzosParams(params))}
+                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 border border-[#10b981] bg-[#0f2920] py-1.5 text-[10px] font-bold uppercase text-[#6ee7b7] hover:bg-[#10b981] hover:text-[#042f2e]"
+                >
+                  <WrenchIcon size={12} />
+                  <span>Auto-Fix Skla IZOS</span>
+                </button>
               </div>
             )}
           </div>
@@ -953,6 +1239,51 @@ export function PropertiesInspector({
                   <Layers size={13} />
                   <span>2D Řezy COR 70 &amp; Izotermy</span>
                 </button>
+              )}
+
+              {onOpenNormsModal && (
+                <button
+                  type="button"
+                  onClick={onOpenNormsModal}
+                  className={`flex w-full cursor-pointer items-center justify-between border px-2.5 py-1.5 font-semibold uppercase tracking-wider text-[10.5px] transition-colors ${
+                    csnReport.overallLight === 'pass'
+                      ? 'border-[#10b981]/50 bg-[#10241d] text-[#6ee7b7] hover:bg-[#10b981] hover:text-[#042f2e]'
+                      : 'border-[#f59e0b]/60 bg-[#241c10] text-[#fde68a] hover:bg-[#f59e0b] hover:text-black'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Scale size={13} />
+                    <span>Normy ČSN &amp; Montáž</span>
+                  </span>
+                  <span className="font-mono text-[9px]">
+                    {csnReport.buildingAct.classification === 'drobna' ? 'NSZ OK' : 'ÚŘAD'}
+                  </span>
+                </button>
+              )}
+
+              {(onSaveFcadProject || onOpenFcadProject) && (
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  {onSaveFcadProject && (
+                    <button
+                      type="button"
+                      onClick={onSaveFcadProject}
+                      className="flex cursor-pointer items-center justify-center gap-1 border border-[#2d3340] bg-[#1c2027] py-1.5 text-[10px] font-semibold text-[#cbd5e1] hover:border-[#0098ff] hover:text-[#0098ff]"
+                    >
+                      <Save size={12} />
+                      <span>Uložit .fcad</span>
+                    </button>
+                  )}
+                  {onOpenFcadProject && (
+                    <button
+                      type="button"
+                      onClick={onOpenFcadProject}
+                      className="flex cursor-pointer items-center justify-center gap-1 border border-[#2d3340] bg-[#1c2027] py-1.5 text-[10px] font-semibold text-[#cbd5e1] hover:border-[#0098ff] hover:text-[#0098ff]"
+                    >
+                      <FolderOpen size={12} />
+                      <span>Otevřít .fcad</span>
+                    </button>
+                  )}
+                </div>
               )}
 
               {onOpenPythonModal && (

@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Sliders, X } from 'lucide-react';
 import type { WinterGardenParams } from '../../render/FusionSceneManager';
 import {
+  IZOS_GLASS_CATALOG,
+  VIEWPORT_THEMES,
+  resolveIzosGlassSpec,
+  resolveViewportThemeSpec,
+  type IzosGlassId,
+  type ViewportThemeId,
+} from '../../render/izoGlassCatalog';
+import { computeFootprintGeometryMetrics } from '../cortizoDagProductionBridge';
+import {
   CORTIZO_WINTER_GARDEN_PRESETS,
   resolveCortizoSeriesWithAutoUpgrade,
   type CortizoPerimeterSeries,
@@ -40,6 +49,14 @@ export function WinterGardenModal({
   const rafterSpacing = Math.round(params.widthMm / Math.max(1, params.rafterCount - 1));
   const upgradeInfo = resolveCortizoSeriesWithAutoUpgrade(requestedSeries, params);
   const spanNeedsCenterPost = params.widthMm > 5000;
+  const footprintMetrics = computeFootprintGeometryMetrics(params);
+  const wallGlassSpec = resolveIzosGlassSpec(params.glassTint, params.glassType, 'wall');
+  const roofGlassSpec = resolveIzosGlassSpec(params.roofGlassTint, params.glassType, 'roof');
+  const activeThemeSpec = resolveViewportThemeSpec(params.viewportTheme);
+  const totalGlassWeightKg = Math.round(
+    footprintMetrics.wallGlassAreaM2 * wallGlassSpec.weightKgM2 +
+      footprintMetrics.roofGlassAreaM2 * roofGlassSpec.weightKgM2,
+  );
 
   const handleSave = () => {
     // Automatický upgrade řady při překročení limitů + dopočet minimálního spádu / počtu krokví
@@ -393,10 +410,97 @@ export function WinterGardenModal({
             </div>
           </div>
 
-          {/* 4. Povrchová úprava profilů */}
+          {/* 3B. Zasklení IZOS SKLO (Stěna & Střecha odděleně) */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94a3b8]">
+                4. Zasklení IZOS SKLO (Optické a tepelné parametry)
+              </h3>
+              <span className="border border-[#2d3340] bg-[#14161c] px-2 py-0.5 font-mono text-[10.5px] text-[#38bdf8]">
+                Celková hmotnost skel: <strong>{totalGlassWeightKg} kg</strong> (
+                {footprintMetrics.wallGlassAreaM2 + footprintMetrics.roofGlassAreaM2} m²)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="border border-[#2d3340] bg-[#14161c] p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-[#e2e8f0]">Stěnové zasklení IZOS</span>
+                  <span
+                    className="h-3.5 w-6 border border-white/25"
+                    style={{ backgroundColor: wallGlassSpec.swatchHex }}
+                  />
+                </div>
+                <select
+                  value={wallGlassSpec.id}
+                  onChange={(e) => setParams({ ...params, glassTint: e.target.value as IzosGlassId })}
+                  className="w-full border border-[#2d3340] bg-[#181b22] px-2 py-1 text-xs text-[#0098ff] focus:border-[#0098ff] focus:outline-none"
+                >
+                  {IZOS_GLASS_CATALOG.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="font-mono text-[10px] text-[#94a3b8]">{wallGlassSpec.composition}</div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                  <span className="border border-[#10b981]/40 bg-[#10b981]/10 px-1.5 py-0.5 text-[#6ee7b7]">
+                    Ug {wallGlassSpec.ug} W/m²K
+                  </span>
+                  <span className="border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-1.5 py-0.5 text-[#7dd3fc]">
+                    Lt {wallGlassSpec.lt}%
+                  </span>
+                  <span className="border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-1.5 py-0.5 text-[#fcd34d]">
+                    g {wallGlassSpec.g}%
+                  </span>
+                  <span className="border border-[#2d3340] bg-[#181b22] px-1.5 py-0.5 text-[#cbd5e1]">
+                    {wallGlassSpec.weightKgM2} kg/m²
+                  </span>
+                </div>
+              </div>
+
+              <div className="border border-[#2d3340] bg-[#14161c] p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-[#e2e8f0]">Střešní zasklení IZOS</span>
+                  <span
+                    className="h-3.5 w-6 border border-white/25"
+                    style={{ backgroundColor: roofGlassSpec.swatchHex }}
+                  />
+                </div>
+                <select
+                  value={roofGlassSpec.id}
+                  onChange={(e) => setParams({ ...params, roofGlassTint: e.target.value as IzosGlassId })}
+                  className="w-full border border-[#2d3340] bg-[#181b22] px-2 py-1 text-xs text-[#0098ff] focus:border-[#0098ff] focus:outline-none"
+                >
+                  {IZOS_GLASS_CATALOG.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="font-mono text-[10px] text-[#94a3b8]">{roofGlassSpec.composition}</div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                  <span className="border border-[#10b981]/40 bg-[#10b981]/10 px-1.5 py-0.5 text-[#6ee7b7]">
+                    Ug {roofGlassSpec.ug} W/m²K
+                  </span>
+                  <span className="border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-1.5 py-0.5 text-[#7dd3fc]">
+                    Lt {roofGlassSpec.lt}%
+                  </span>
+                  <span className="border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-1.5 py-0.5 text-[#fcd34d]">
+                    g {roofGlassSpec.g}%
+                  </span>
+                  <span className="border border-[#2d3340] bg-[#181b22] px-1.5 py-0.5 text-[#cbd5e1]">
+                    {roofGlassSpec.weightKgM2} kg/m²
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 5. Povrchová úprava profilů */}
           <div>
             <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[#94a3b8]">
-              4. Povrchová úprava hliníkových profilů (Elox / RAL)
+              5. Povrchová úprava hliníkových profilů (Elox / RAL)
             </h3>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {[
@@ -420,6 +524,33 @@ export function WinterGardenModal({
                     style={{ backgroundColor: f.color }}
                   />
                   <span className="truncate text-[10.5px]">{f.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 6. Barevné téma pracovní plochy */}
+          <div>
+            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[#94a3b8]">
+              6. Barevné téma 3D pracovní plochy (Studio Gradient)
+            </h3>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {Object.values(VIEWPORT_THEMES).map((theme) => (
+                <button
+                  key={theme.id}
+                  type="button"
+                  onClick={() => setParams({ ...params, viewportTheme: theme.id as ViewportThemeId })}
+                  className={`flex cursor-pointer items-center gap-2 border p-2 text-left transition-colors ${
+                    activeThemeSpec.id === theme.id
+                      ? 'border-[#0098ff] bg-[#1c2536] font-bold text-[#0098ff]'
+                      : 'border-[#2d3340] bg-[#14161c] text-[#cbd5e1] hover:bg-[#202530]'
+                  }`}
+                >
+                  <span
+                    className="h-4 w-4 shrink-0 border border-white/25"
+                    style={{ backgroundColor: theme.swatchHex }}
+                  />
+                  <span className="truncate text-[10.5px]">{theme.labelCs}</span>
                 </button>
               ))}
             </div>

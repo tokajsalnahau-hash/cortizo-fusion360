@@ -1,274 +1,243 @@
 import * as THREE from 'three';
 
-export type IzoGlassTintId =
-  | 'clear-low-e'
-  | 'double-clear'
-  | 'solar-blue-green'
-  | 'solar-green'
-  | 'solar-blue'
-  | 'bronze-tinted'
-  | 'solar-grey'
-  | 'frosted-satin';
+export type IzosGlassId =
+  | 'izos-energy-plus'
+  | 'izos-clearvision'
+  | 'izos-shadow-sunergy-clear'
+  | 'izos-shadow-stopsol-bronze'
+  | 'izos-shadow-parsol-grey'
+  | 'izos-shadow-sunergy-azur'
+  | 'izos-protect-vsg'
+  | 'izos-design-matelux';
 
-export type ViewportSpaceTheme =
+export type ViewportThemeId =
   | 'studio-daylight'
   | 'fusion-light'
   | 'dark-slate'
-  | 'blueprint';
+  | 'cad-blueprint';
 
-export interface IzoGlassSpec {
-  readonly id: IzoGlassTintId;
-  readonly labelCs: string;
-  readonly shortLabelCs: string;
-  readonly compositionCs: string;
-  readonly ugWPerM2K: number;
-  readonly gValuePct: number;
-  readonly lightTransmissionPct: number;
-  readonly colorHex: string;
-  readonly attenuationHex: string;
+export interface IzosGlassSpec {
+  readonly id: IzosGlassId;
+  readonly brand: 'IZOS';
+  readonly name: string;
+  readonly shortName: string;
+  readonly composition: string;
+  readonly ug: number; // W/m²K
+  readonly lt: number; // Light transmission %
+  readonly g: number; // Solar factor %
+  readonly weightKgM2: number; // kg/m²
+  readonly recommendedFor: 'wall' | 'roof' | 'both';
+  readonly color: string;
+  readonly attenuationColor: string;
   readonly attenuationDistance: number;
-  readonly emissiveHex: string;
-  readonly emissiveIntensity: number;
+  readonly transmission: number;
   readonly opacity: number;
   readonly roughness: number;
   readonly metalness: number;
-  readonly reflectivity: number;
-  readonly transmission: number;
   readonly ior: number;
+  readonly reflectivity: number;
   readonly clearcoat: number;
+  readonly thickness: number;
   readonly swatchHex: string;
-  readonly category: 'clear' | 'solar' | 'reflective' | 'privacy';
 }
 
-export const IZO_GLASS_CATALOG: readonly IzoGlassSpec[] = [
+export const IZOS_GLASS_CATALOG: readonly IzosGlassSpec[] = [
   {
-    id: 'clear-low-e',
-    labelCs: 'Čiré Low-E (Planitherm)',
-    shortLabelCs: 'Čiré Low-E',
-    compositionCs: 'VSG 44.2 + Ar + 4 + Ar + 44.2',
-    ugWPerM2K: 0.6,
-    gValuePct: 53,
-    lightTransmissionPct: 74,
-    colorHex: '#7fd0f7',
-    attenuationHex: '#38bdf8',
-    attenuationDistance: 420,
-    emissiveHex: '#0284c7',
-    emissiveIntensity: 0.12,
+    id: 'izos-energy-plus',
+    brand: 'IZOS',
+    name: 'IZOS Energy+ (Trojsklo Ug 0.5)',
+    shortName: 'IZOS Energy+',
+    composition: '4 Planitherm XN / 18 Ar / 4 Float / 18 Ar / 4 Planitherm XN',
+    ug: 0.5,
+    lt: 74,
+    g: 53,
+    weightKgM2: 30,
+    recommendedFor: 'wall',
+    color: '#e8f5f3',
+    attenuationColor: '#bfe3de',
+    attenuationDistance: 18,
+    transmission: 0.88,
     opacity: 0.36,
     roughness: 0.05,
-    metalness: 0.06,
-    reflectivity: 0.88,
-    transmission: 0.34,
+    metalness: 0.04,
     ior: 1.52,
-    clearcoat: 1.0,
-    swatchHex: '#7fd0f7',
-    category: 'clear',
+    reflectivity: 0.55,
+    clearcoat: 0.5,
+    thickness: 4.5,
+    swatchHex: '#bfe3de',
   },
   {
-    id: 'double-clear',
-    labelCs: 'Dvojsklo Float (Nazelenalé)',
-    shortLabelCs: 'Float Dvojsklo',
-    compositionCs: 'ESG 6 + 16 Ar + VSG 44.2',
-    ugWPerM2K: 1.1,
-    gValuePct: 62,
-    lightTransmissionPct: 80,
-    colorHex: '#79e3c6',
-    attenuationHex: '#2dd4bf',
-    attenuationDistance: 450,
-    emissiveHex: '#0d9488',
-    emissiveIntensity: 0.11,
-    opacity: 0.34,
-    roughness: 0.05,
-    metalness: 0.05,
-    reflectivity: 0.85,
-    transmission: 0.38,
+    id: 'izos-clearvision',
+    brand: 'IZOS',
+    name: 'IZOS Energy+ Clearvision (Extra čiré)',
+    shortName: 'IZOS Clearvision',
+    composition: '4 Clearvision / 18 Ar / 4 Clearvision / 18 Ar / 4 Clearvision',
+    ug: 0.5,
+    lt: 82,
+    g: 62,
+    weightKgM2: 30,
+    recommendedFor: 'wall',
+    color: '#ffffff',
+    attenuationColor: '#f2f8ff',
+    attenuationDistance: 28,
+    transmission: 0.94,
+    opacity: 0.28,
+    roughness: 0.03,
+    metalness: 0.02,
     ior: 1.51,
-    clearcoat: 1.0,
-    swatchHex: '#79e3c6',
-    category: 'clear',
+    reflectivity: 0.45,
+    clearcoat: 0.4,
+    thickness: 3.5,
+    swatchHex: '#e6f2ff',
   },
   {
-    id: 'solar-blue-green',
-    labelCs: 'Protisluneční Cool-Lite Modrozelené',
-    shortLabelCs: 'Cool-Lite Tyrkys',
-    compositionCs: 'Stopsol 6 + Ar + 4 + Ar + 44.2',
-    ugWPerM2K: 0.6,
-    gValuePct: 34,
-    lightTransmissionPct: 58,
-    colorHex: '#18b8cc',
-    attenuationHex: '#06b6d4',
-    attenuationDistance: 320,
-    emissiveHex: '#0891b2',
-    emissiveIntensity: 0.18,
+    id: 'izos-shadow-sunergy-clear',
+    brand: 'IZOS',
+    name: 'IZOS Shadow Sunergy Clear (Protisluneční)',
+    shortName: 'Sunergy Clear',
+    composition: '6 Sunergy Clear / 16 Ar / 4 Float / 16 Ar / 44.2 Stratobel',
+    ug: 0.6,
+    lt: 60,
+    g: 42,
+    weightKgM2: 45,
+    recommendedFor: 'both',
+    color: '#d4e4f2',
+    attenuationColor: '#9ec2e0',
+    attenuationDistance: 12,
+    transmission: 0.72,
+    opacity: 0.48,
+    roughness: 0.04,
+    metalness: 0.12,
+    ior: 1.54,
+    reflectivity: 0.85,
+    clearcoat: 0.6,
+    thickness: 6.0,
+    swatchHex: '#9ec2e0',
+  },
+  {
+    id: 'izos-shadow-stopsol-bronze',
+    brand: 'IZOS',
+    name: 'IZOS Shadow Stopsol Classic Bronze',
+    shortName: 'Stopsol Bronze',
+    composition: '6 Stopsol Bronze / 16 Ar / 4 Float / 16 Ar / 44.2 Stratobel',
+    ug: 0.6,
+    lt: 44,
+    g: 34,
+    weightKgM2: 45,
+    recommendedFor: 'both',
+    color: '#c9a27b',
+    attenuationColor: '#96693c',
+    attenuationDistance: 10,
+    transmission: 0.64,
+    opacity: 0.56,
+    roughness: 0.04,
+    metalness: 0.18,
+    ior: 1.55,
+    reflectivity: 0.88,
+    clearcoat: 0.65,
+    thickness: 6.0,
+    swatchHex: '#b88454',
+  },
+  {
+    id: 'izos-shadow-parsol-grey',
+    brand: 'IZOS',
+    name: 'IZOS Shadow Parsol Grey (Kouřové šedé)',
+    shortName: 'Parsol Grey',
+    composition: '6 Parsol Grey / 16 Ar / 4 Float / 16 Ar / 44.2 Stratobel',
+    ug: 0.6,
+    lt: 41,
+    g: 36,
+    weightKgM2: 45,
+    recommendedFor: 'both',
+    color: '#8894a0',
+    attenuationColor: '#535f6b',
+    attenuationDistance: 10,
+    transmission: 0.62,
+    opacity: 0.60,
+    roughness: 0.05,
+    metalness: 0.16,
+    ior: 1.54,
+    reflectivity: 0.82,
+    clearcoat: 0.55,
+    thickness: 6.0,
+    swatchHex: '#687582',
+  },
+  {
+    id: 'izos-shadow-sunergy-azur',
+    brand: 'IZOS',
+    name: 'IZOS Shadow Sunergy Azur (Střešní modrozelené)',
+    shortName: 'Sunergy Azur',
+    composition: '6 Sunergy Azur / 16 Ar / 4 Float / 16 Ar / 44.2 Stratobel',
+    ug: 0.6,
+    lt: 48,
+    g: 31,
+    weightKgM2: 45,
+    recommendedFor: 'roof',
+    color: '#7ec2d6',
+    attenuationColor: '#3d9ab5',
+    attenuationDistance: 10,
+    transmission: 0.65,
     opacity: 0.52,
     roughness: 0.04,
-    metalness: 0.18,
-    reflectivity: 0.96,
-    transmission: 0.24,
+    metalness: 0.15,
     ior: 1.55,
-    clearcoat: 1.0,
-    swatchHex: '#18b8cc',
-    category: 'solar',
+    reflectivity: 0.86,
+    clearcoat: 0.6,
+    thickness: 6.0,
+    swatchHex: '#3d9ab5',
   },
   {
-    id: 'solar-green',
-    labelCs: 'Zelené Parsol Green (Protisluneční)',
-    shortLabelCs: 'Parsol Zelené',
-    compositionCs: 'Parsol Green 6 + Ar + 4 + Ar + 44.2',
-    ugWPerM2K: 0.6,
-    gValuePct: 38,
-    lightTransmissionPct: 60,
-    colorHex: '#22c57e',
-    attenuationHex: '#10b981',
-    attenuationDistance: 340,
-    emissiveHex: '#059669',
-    emissiveIntensity: 0.16,
-    opacity: 0.50,
+    id: 'izos-protect-vsg',
+    brand: 'IZOS',
+    name: 'IZOS Protect VSG 44.2 (Bezpečnostní střešní)',
+    shortName: 'Protect VSG 44.2',
+    composition: '6 ESG kalené / 16 Ar / 4 Float / 16 Ar / 44.2 VSG',
+    ug: 0.6,
+    lt: 71,
+    g: 50,
+    weightKgM2: 45,
+    recommendedFor: 'roof',
+    color: '#dff0ee',
+    attenuationColor: '#b8dcd7',
+    attenuationDistance: 16,
+    transmission: 0.84,
+    opacity: 0.40,
     roughness: 0.05,
-    metalness: 0.12,
-    reflectivity: 0.92,
-    transmission: 0.25,
-    ior: 1.53,
-    clearcoat: 1.0,
-    swatchHex: '#22c57e',
-    category: 'solar',
+    metalness: 0.05,
+    ior: 1.52,
+    reflectivity: 0.60,
+    clearcoat: 0.5,
+    thickness: 5.5,
+    swatchHex: '#9fd4cd',
   },
   {
-    id: 'solar-blue',
-    labelCs: 'Modré reflexní (Stopsol Classic Blue)',
-    shortLabelCs: 'Stopsol Modré',
-    compositionCs: 'Stopsol Blue 6 + Ar + 4 + Ar + 44.2',
-    ugWPerM2K: 0.6,
-    gValuePct: 32,
-    lightTransmissionPct: 52,
-    colorHex: '#2b7fff',
-    attenuationHex: '#2563eb',
-    attenuationDistance: 300,
-    emissiveHex: '#1d4ed8',
-    emissiveIntensity: 0.22,
-    opacity: 0.54,
-    roughness: 0.04,
-    metalness: 0.22,
-    reflectivity: 0.98,
-    transmission: 0.22,
-    ior: 1.56,
-    clearcoat: 1.0,
-    swatchHex: '#2b7fff',
-    category: 'reflective',
-  },
-  {
-    id: 'bronze-tinted',
-    labelCs: 'Bronzové reflexní (Parsol Bronze)',
-    shortLabelCs: 'Bronz Reflex',
-    compositionCs: 'Stopsol Bronze 6 + Ar + 4 + Ar + 44.2',
-    ugWPerM2K: 0.6,
-    gValuePct: 36,
-    lightTransmissionPct: 48,
-    colorHex: '#c07a45',
-    attenuationHex: '#b45309',
-    attenuationDistance: 290,
-    emissiveHex: '#92400e',
-    emissiveIntensity: 0.18,
-    opacity: 0.56,
-    roughness: 0.05,
-    metalness: 0.20,
-    reflectivity: 0.95,
-    transmission: 0.20,
-    ior: 1.54,
-    clearcoat: 1.0,
-    swatchHex: '#c07a45',
-    category: 'reflective',
-  },
-  {
-    id: 'solar-grey',
-    labelCs: 'Kouřové šedé (Antelio / Parsol Grey)',
-    shortLabelCs: 'Kouřové Šedé',
-    compositionCs: 'Parsol Grey 6 + Ar + 4 + Ar + 44.2',
-    ugWPerM2K: 0.6,
-    gValuePct: 31,
-    lightTransmissionPct: 42,
-    colorHex: '#4b5b6e',
-    attenuationHex: '#334155',
-    attenuationDistance: 260,
-    emissiveHex: '#1e293b',
-    emissiveIntensity: 0.14,
-    opacity: 0.62,
-    roughness: 0.06,
-    metalness: 0.18,
-    reflectivity: 0.94,
-    transmission: 0.16,
-    ior: 1.54,
-    clearcoat: 1.0,
-    swatchHex: '#4b5b6e',
-    category: 'solar',
-  },
-  {
-    id: 'frosted-satin',
-    labelCs: 'Mléčné matné Satinato (Privátní)',
-    shortLabelCs: 'Mléčné Satinato',
-    compositionCs: 'VSG Satinato 44.2 + Ar + 4 + Ar + 4',
-    ugWPerM2K: 0.7,
-    gValuePct: 48,
-    lightTransmissionPct: 65,
-    colorHex: '#e6f0f8',
-    attenuationHex: '#cbd5e1',
-    attenuationDistance: 220,
-    emissiveHex: '#94a3b8',
-    emissiveIntensity: 0.20,
-    opacity: 0.78,
-    roughness: 0.44,
-    metalness: 0.03,
-    reflectivity: 0.45,
-    transmission: 0.08,
-    ior: 1.50,
-    clearcoat: 0.28,
-    swatchHex: '#e6f0f8',
-    category: 'privacy',
+    id: 'izos-design-matelux',
+    brand: 'IZOS',
+    name: 'IZOS Design Matelux (Mléčné / Satin)',
+    shortName: 'Design Matelux',
+    composition: '4 Matelux / 18 Ar / 4 Float / 18 Ar / 4 Planitherm XN',
+    ug: 0.6,
+    lt: 65,
+    g: 49,
+    weightKgM2: 30,
+    recommendedFor: 'wall',
+    color: '#f2f6fa',
+    attenuationColor: '#dce5f0',
+    attenuationDistance: 14,
+    transmission: 0.78,
+    opacity: 0.74,
+    roughness: 0.45,
+    metalness: 0.02,
+    ior: 1.51,
+    reflectivity: 0.42,
+    clearcoat: 0.25,
+    thickness: 8.0,
+    swatchHex: '#e4ecf5',
   },
 ];
 
-export function resolveIzoGlassSpec(
-  tintId?: string | null,
-  fallbackGlassType: 'triple-vsg' | 'double-vsg' = 'triple-vsg',
-): IzoGlassSpec {
-  if (tintId) {
-    const found = IZO_GLASS_CATALOG.find((g) => g.id === tintId);
-    if (found) return found;
-  }
-  if (fallbackGlassType === 'double-vsg') {
-    return IZO_GLASS_CATALOG.find((g) => g.id === 'double-clear') ?? IZO_GLASS_CATALOG[1]!;
-  }
-  return IZO_GLASS_CATALOG[0]!;
-}
-
-export function createIzoGlassMaterial(
-  spec: IzoGlassSpec,
-  isSoftwareGl = false,
-): THREE.MeshPhysicalMaterial {
-  return new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(spec.colorHex),
-    attenuationColor: new THREE.Color(spec.attenuationHex),
-    attenuationDistance: spec.attenuationDistance,
-    emissive: new THREE.Color(spec.emissiveHex),
-    emissiveIntensity: spec.emissiveIntensity,
-    metalness: spec.metalness,
-    roughness: spec.roughness,
-    reflectivity: spec.reflectivity,
-    transmission: isSoftwareGl ? 0 : spec.transmission,
-    ior: spec.ior,
-    thickness: 24,
-    transparent: true,
-    opacity: spec.opacity,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    clearcoat: spec.clearcoat,
-    clearcoatRoughness: Math.min(0.35, spec.roughness + 0.02),
-    envMapIntensity: 1.55,
-  });
-}
-
-export interface ViewportSpaceThemeSpec {
-  readonly id: ViewportSpaceTheme;
+export interface ViewportThemeSpec {
+  readonly id: ViewportThemeId;
   readonly labelCs: string;
   readonly swatchHex: string;
   readonly skyTopHex: string;
@@ -292,144 +261,195 @@ export interface ViewportSpaceThemeSpec {
   readonly gridMinorLineHex: string;
   readonly facadePlasterHex: string;
   readonly facadePlinthHex: string;
-  readonly terraceWoodHex: string;
   readonly roofTileHex: string;
+  readonly terraceWoodHex: string;
   readonly lawnHex: string;
   readonly edgeColorHex: string;
 }
 
-export const VIEWPORT_SPACE_THEMES: Readonly<Record<ViewportSpaceTheme, ViewportSpaceThemeSpec>> = {
+export const VIEWPORT_THEMES: Readonly<Record<ViewportThemeId, ViewportThemeSpec>> = {
   'studio-daylight': {
     id: 'studio-daylight',
     labelCs: 'Studio Daylight',
-    swatchHex: '#a7c8eb',
+    swatchHex: '#C8D4E3',
     skyTopHex: '#E8EEF5',
-    skyMidHex: '#D7E3F0',
+    skyMidHex: '#D8E2EE',
     skyBottomHex: '#C8D4E3',
-    fogHex: '#D3DFEC',
-    keyLightHex: '#FFF8F0',
+    fogHex: '#D5E0EC',
+    keyLightHex: '#FFF8EE',
     keyIntensity: 2.0,
-    fillLightHex: '#C9E0FF',
+    fillLightHex: '#C6DFFF',
     fillIntensity: 0.92,
     rimLightHex: '#7DD3FC',
-    rimIntensity: 0.68,
-    hemiSkyHex: '#E5F2FF',
-    hemiGroundHex: '#8FA882',
+    rimIntensity: 0.65,
+    hemiSkyHex: '#EBF4FF',
+    hemiGroundHex: '#8AA37D',
     hemiIntensity: 1.05,
-    envIntensity: 0.95,
-    exposure: 1.12,
-    gridMajorCenterHex: '#4f6d91',
-    gridMajorLineHex: '#7c99ba',
-    gridMinorCenterHex: '#9bb2cc',
-    gridMinorLineHex: '#bacae0',
-    facadePlasterHex: '#ede3d4',
-    facadePlinthHex: '#8c8379',
-    terraceWoodHex: '#c68f59',
-    roofTileHex: '#a54b35',
-    lawnHex: '#69a252',
-    edgeColorHex: '#1e293b',
+    envIntensity: 0.92,
+    exposure: 1.1,
+    gridMajorCenterHex: '#637C99',
+    gridMajorLineHex: '#8FA2B8',
+    gridMinorCenterHex: '#A9BACD',
+    gridMinorLineHex: '#C2D0E0',
+    facadePlasterHex: '#EFECE6',
+    facadePlinthHex: '#8D877E',
+    roofTileHex: '#363B44',
+    terraceWoodHex: '#C7B299',
+    lawnHex: '#5A8F49',
+    edgeColorHex: '#1E293B',
   },
   'fusion-light': {
     id: 'fusion-light',
     labelCs: 'Fusion Light',
-    swatchHex: '#e2ebf5',
-    skyTopHex: '#F3F7FB',
-    skyMidHex: '#E4ECF5',
-    skyBottomHex: '#D1DCE9',
-    fogHex: '#E1EAF4',
-    keyLightHex: '#FFFBF5',
+    swatchHex: '#DCE3EC',
+    skyTopHex: '#F4F6F9',
+    skyMidHex: '#E8EDF4',
+    skyBottomHex: '#DCE3EC',
+    fogHex: '#E5ECF4',
+    keyLightHex: '#FFFAF2',
     keyIntensity: 1.9,
-    fillLightHex: '#CFE2FA',
+    fillLightHex: '#D0E3FA',
     fillIntensity: 0.9,
     rimLightHex: '#60A5FA',
-    rimIntensity: 0.62,
-    hemiSkyHex: '#F0F7FF',
-    hemiGroundHex: '#B6C5D6',
+    rimIntensity: 0.6,
+    hemiSkyHex: '#F5F9FF',
+    hemiGroundHex: '#B6C3D2',
     hemiIntensity: 1.0,
-    envIntensity: 0.92,
+    envIntensity: 0.9,
     exposure: 1.08,
-    gridMajorCenterHex: '#506f94',
-    gridMajorLineHex: '#849dba',
-    gridMinorCenterHex: '#a7bacf',
-    gridMinorLineHex: '#c4d3e3',
-    facadePlasterHex: '#e9e1d5',
-    facadePlinthHex: '#8c8a86',
-    terraceWoodHex: '#cba77b',
-    roofTileHex: '#566477',
-    lawnHex: '#77a565',
-    edgeColorHex: '#1e293b',
+    gridMajorCenterHex: '#5B7491',
+    gridMajorLineHex: '#8B9FB6',
+    gridMinorCenterHex: '#ACBCCF',
+    gridMinorLineHex: '#CBD6E4',
+    facadePlasterHex: '#F2EFE9',
+    facadePlinthHex: '#898680',
+    roofTileHex: '#8F4635',
+    terraceWoodHex: '#CAA882',
+    lawnHex: '#699C57',
+    edgeColorHex: '#1F2937',
   },
   'dark-slate': {
     id: 'dark-slate',
-    labelCs: 'Dark Slate + LED',
-    swatchHex: '#253147',
-    skyTopHex: '#182438',
-    skyMidHex: '#1f304a',
-    skyBottomHex: '#141d2e',
-    fogHex: '#1c2b42',
-    keyLightHex: '#a3c4ff',
-    keyIntensity: 1.05,
-    fillLightHex: '#38bdf8',
-    fillIntensity: 0.58,
-    rimLightHex: '#60a5fa',
-    rimIntensity: 0.65,
-    hemiSkyHex: '#4f76ad',
-    hemiGroundHex: '#263449',
-    hemiIntensity: 0.62,
-    envIntensity: 0.58,
-    exposure: 1.05,
-    gridMajorCenterHex: '#45618a',
-    gridMajorLineHex: '#324666',
-    gridMinorCenterHex: '#273750',
-    gridMinorLineHex: '#1f2c40',
-    facadePlasterHex: '#a49b8e',
-    facadePlinthHex: '#5a554f',
-    terraceWoodHex: '#87603e',
-    roofTileHex: '#6e3c30',
-    lawnHex: '#3c6139',
-    edgeColorHex: '#94a3b8',
+    labelCs: 'Dark Slate',
+    swatchHex: '#262D3A',
+    skyTopHex: '#262D3A',
+    skyMidHex: '#1E2430',
+    skyBottomHex: '#161B24',
+    fogHex: '#1E2430',
+    keyLightHex: '#BBD6FF',
+    keyIntensity: 1.35,
+    fillLightHex: '#4FA8E8',
+    fillIntensity: 0.68,
+    rimLightHex: '#60A5FA',
+    rimIntensity: 0.72,
+    hemiSkyHex: '#6388BC',
+    hemiGroundHex: '#2C3D34',
+    hemiIntensity: 0.75,
+    envIntensity: 0.72,
+    exposure: 1.08,
+    gridMajorCenterHex: '#4A6385',
+    gridMajorLineHex: '#354863',
+    gridMinorCenterHex: '#29384F',
+    gridMinorLineHex: '#212D40',
+    facadePlasterHex: '#C7BFB2',
+    facadePlinthHex: '#6E6962',
+    roofTileHex: '#7A3E30',
+    terraceWoodHex: '#9E7752',
+    lawnHex: '#446E3A',
+    edgeColorHex: '#94A3B8',
   },
-  blueprint: {
-    id: 'blueprint',
-    labelCs: 'Blueprint CAD',
-    swatchHex: '#184488',
-    skyTopHex: '#0d234a',
-    skyMidHex: '#153872',
-    skyBottomHex: '#1d4d96',
-    fogHex: '#153872',
-    keyLightHex: '#e0f2fe',
+  'cad-blueprint': {
+    id: 'cad-blueprint',
+    labelCs: 'CAD Blueprint',
+    swatchHex: '#16325C',
+    skyTopHex: '#16325C',
+    skyMidHex: '#11284B',
+    skyBottomHex: '#0D1F3C',
+    fogHex: '#11284B',
+    keyLightHex: '#E0F2FE',
     keyIntensity: 1.75,
-    fillLightHex: '#7dd3fc',
+    fillLightHex: '#7DD3FC',
     fillIntensity: 0.85,
-    rimLightHex: '#38bdf8',
+    rimLightHex: '#38BDF8',
     rimIntensity: 0.85,
-    hemiSkyHex: '#7dd3fc',
-    hemiGroundHex: '#1e3a6d',
+    hemiSkyHex: '#7DD3FC',
+    hemiGroundHex: '#1B3A6B',
     hemiIntensity: 0.85,
     envIntensity: 0.78,
     exposure: 1.08,
-    gridMajorCenterHex: '#60a5fa',
-    gridMajorLineHex: '#3b82f6',
-    gridMinorCenterHex: '#2563eb',
-    gridMinorLineHex: '#1d4ed8',
-    facadePlasterHex: '#bfdbfe',
-    facadePlinthHex: '#60a5fa',
-    terraceWoodHex: '#93c5fd',
-    roofTileHex: '#3b82f6',
-    lawnHex: '#1e40af',
-    edgeColorHex: '#e0f2fe',
+    gridMajorCenterHex: '#38BDF8',
+    gridMajorLineHex: '#1E64A8',
+    gridMinorCenterHex: '#194E87',
+    gridMinorLineHex: '#143E6E',
+    facadePlasterHex: '#CBE3FA',
+    facadePlinthHex: '#5C93CC',
+    roofTileHex: '#2A5991',
+    terraceWoodHex: '#8FB7E0',
+    lawnHex: '#1E4C80',
+    edgeColorHex: '#BAE6FD',
   },
 };
 
-export function resolveViewportThemeSpec(theme?: string | null): ViewportSpaceThemeSpec {
+export function resolveIzosGlassSpec(
+  glassId?: string | null,
+  fallbackGlassType: 'triple-vsg' | 'double-vsg' = 'triple-vsg',
+  defaultTarget: 'wall' | 'roof' = 'wall',
+): IzosGlassSpec {
+  if (glassId) {
+    const exact = IZOS_GLASS_CATALOG.find((item) => item.id === glassId);
+    if (exact) return exact;
+  }
+  if (defaultTarget === 'roof') {
+    return (
+      IZOS_GLASS_CATALOG.find((item) => item.id === 'izos-protect-vsg') ??
+      IZOS_GLASS_CATALOG[6]!
+    );
+  }
+  if (fallbackGlassType === 'double-vsg') {
+    return (
+      IZOS_GLASS_CATALOG.find((item) => item.id === 'izos-clearvision') ??
+      IZOS_GLASS_CATALOG[1]!
+    );
+  }
+  return IZOS_GLASS_CATALOG[0]!;
+}
+
+export function resolveViewportThemeSpec(theme?: string | null): ViewportThemeSpec {
   if (theme === 'fusion-light' || theme === 'studio') {
-    return VIEWPORT_SPACE_THEMES['fusion-light'];
+    return VIEWPORT_THEMES['fusion-light'];
   }
   if (theme === 'dark-slate' || theme === 'night') {
-    return VIEWPORT_SPACE_THEMES['dark-slate'];
+    return VIEWPORT_THEMES['dark-slate'];
   }
-  if (theme === 'blueprint') {
-    return VIEWPORT_SPACE_THEMES['blueprint'];
+  if (theme === 'cad-blueprint' || theme === 'blueprint') {
+    return VIEWPORT_THEMES['cad-blueprint'];
   }
-  return VIEWPORT_SPACE_THEMES['studio-daylight'];
+  return VIEWPORT_THEMES['studio-daylight'];
+}
+
+export function createIzosGlassMaterial(
+  spec: IzosGlassSpec,
+  isSoftwareGl = false,
+): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(spec.color),
+    attenuationColor: new THREE.Color(spec.attenuationColor),
+    attenuationDistance: spec.attenuationDistance,
+    transmission: isSoftwareGl ? 0 : spec.transmission,
+    transparent: isSoftwareGl || spec.opacity > 0.65 || spec.roughness > 0.2,
+    opacity: isSoftwareGl ? Math.max(0.35, spec.opacity) : spec.opacity > 0.65 ? spec.opacity : 1.0,
+    roughness: spec.roughness,
+    metalness: spec.metalness,
+    ior: spec.ior,
+    reflectivity: spec.reflectivity,
+    clearcoat: spec.clearcoat,
+    clearcoatRoughness: Math.min(0.35, spec.roughness + 0.03),
+    thickness: spec.thickness,
+    depthWrite: !isSoftwareGl && spec.opacity <= 0.65,
+    side: THREE.DoubleSide,
+    envMapIntensity: 1.5,
+    polygonOffset: true,
+    polygonOffsetFactor: -0.5,
+    polygonOffsetUnits: -0.5,
+  });
 }

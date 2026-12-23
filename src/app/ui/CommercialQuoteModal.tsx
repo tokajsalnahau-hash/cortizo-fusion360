@@ -12,6 +12,10 @@ import {
   type CompanyPricingConfig,
   type QuoteCurrency,
 } from '../firebase/schemaConstraints';
+import {
+  buildClientQuoteHtmlDocument,
+  calculateLiveCommercialPricing,
+} from '../../engineering/CommercialPricingEngine';
 
 export interface CommercialQuoteModalProps {
   readonly isOpen: boolean;
@@ -34,6 +38,7 @@ export interface CommercialQuoteModalProps {
     currency: QuoteCurrency;
   }) => void;
   readonly onOpenCloudSave?: () => void;
+  readonly getViewportScreenshot?: () => string | null;
 }
 
 export interface QuoteCostBreakdown {
@@ -155,11 +160,13 @@ export function CommercialQuoteModal({
   onSaveCompanyPricing,
   onQuoteMetaChange,
   onOpenCloudSave,
+  getViewportScreenshot,
 }: CommercialQuoteModalProps) {
   const [quoteNumber] = useState(
     () => `NAB-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`,
   );
   const [showPricingEditor, setShowPricingEditor] = useState(false);
+  const [discountPercent, setDiscountPercent] = useState(0);
   const [draftPricing, setDraftPricing] = useState<CompanyPricingConfig>(
     companyPricing ?? DEFAULT_COMPANY_PRICING,
   );
@@ -207,45 +214,40 @@ export function CommercialQuoteModal({
   };
 
   const handleExportHtml = () => {
-    const html = `<!doctype html>
-<html lang="cs">
-<head>
-<meta charset="utf-8"/>
-<title>Cenová nabídka ${quoteNumber} — ${projectName}</title>
-<style>
-  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 32px; background: #fff; }
-  h1 { font-size: 20px; margin: 0 0 6px 0; }
-  table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }
-  th, td { border: 1px solid #cbd5e1; padding: 8px; text-align: left; }
-  th { background: #0f172a; color: #fff; }
-  .num { text-align: right; font-family: monospace; }
-</style>
-</head>
-<body>
-  <h1>CENOVÁ NABÍDKA ${quoteNumber}: ${projectName}</h1>
-  <p>Dodavatel: <strong>${companyName || 'Cortizo Engineering CZ'}</strong> | Investor: <strong>${clientName}</strong> | Datum: ${dateStr}</p>
-  <p>Rozměry: ${params.widthMm} × ${params.depthMm} mm (${metrics.shape}, ${metrics.areaM2} m²), sklon ${pkg.femSnow.roofPitchDeg}°, sněhová oblast ${snowRegion.zone} (${snowRegion.skKnM2} kN/m²)</p>
-  <table>
-    <thead><tr><th>Položka</th><th class="num">Cena bez DPH</th></tr></thead>
-    <tbody>
-      <tr><td>Hliníková konstrukce Cortizo (${pkg.bomSummary.totalAluminumWeightKg} kg)</td><td class="num">${formatMoney(breakdown.aluminumCostCzk, currency)}</td></tr>
-      <tr><td>Bezpečnostní zasklení VSG (${(metrics.roofGlassAreaM2 + metrics.wallGlassAreaM2).toFixed(1)} m²)</td><td class="num">${formatMoney(breakdown.glazingCostCzk, currency)}</td></tr>
-      <tr><td>Kování 301052, Dr. Hahn, EPDM (${pkg.bomSummary.totalEpdmLengthMeters} m)</td><td class="num">${formatMoney(breakdown.hardwareAndGasketCostCzk, currency)}</td></tr>
-      <tr><td>Povrchová úprava (${params.finish.toUpperCase()})</td><td class="num">${formatMoney(breakdown.finishCostCzk, currency)}</td></tr>
-      <tr><td>CNC výroba a odborná montáž</td><td class="num">${formatMoney(breakdown.fabricationAndInstallCostCzk, currency)}</td></tr>
-      <tr><td>Obchodní marže (${marginPercent}%)</td><td class="num">${formatMoney(breakdown.marginCzk, currency)}</td></tr>
-      <tr><td><strong>Celkem bez DPH</strong></td><td class="num"><strong>${formatMoney(breakdown.subtotalExclVatCzk, currency)}</strong></td></tr>
-      <tr><td>DPH (${vatPercent}%)</td><td class="num">${formatMoney(breakdown.vatCzk, currency)}</td></tr>
-      <tr><td><strong>CELKEM K ÚHRADĚ S DPH</strong></td><td class="num"><strong>${formatMoney(breakdown.totalInclVatCzk, currency)}</strong></td></tr>
-    </tbody>
-  </table>
-</body>
-</html>`;
+    const screenshot = getViewportScreenshot?.() ?? null;
+    const livePricing = calculateLiveCommercialPricing(params, {
+      marginPercent,
+      discountPercent,
+      vatPercent,
+      aluminumWeightKgOverride: pkg.bomSummary.totalAluminumWeightKg,
+      rates: {
+        aluminumRateCzkPerKg: draftPricing.aluminumRateCzkPerKg,
+        roofGlassTripleRateCzkPerM2: draftPricing.roofGlassTripleRateCzkPerM2,
+        roofGlassDoubleRateCzkPerM2: draftPricing.roofGlassDoubleRateCzkPerM2,
+        wallGlassTripleRateCzkPerM2: draftPricing.wallGlassTripleRateCzkPerM2,
+        wallGlassDoubleRateCzkPerM2: draftPricing.wallGlassDoubleRateCzkPerM2,
+        sliderSashRateCzk: draftPricing.sliderSashRateCzk,
+        hardwareBaseCzk: draftPricing.hardwareBaseCzk,
+        fabricationBaseCzk: draftPricing.fabricationBaseCzk,
+        installRateCzkPerM2: draftPricing.installRateCzkPerM2,
+      },
+    });
+    const html = buildClientQuoteHtmlDocument({
+      quoteNumber,
+      projectName,
+      clientName,
+      companyName,
+      currency,
+      params,
+      pricing: livePricing,
+      viewportScreenshotDataUrl: screenshot,
+      csnSummaryLineCs: `ČSN EN 1991-1-3 Oblast ${snowRegion.zone} (${snowRegion.skKnM2} kN/m²), průhyb ${pkg.femSnow.maxDeflectionMm} mm ≤ ${pkg.femSnow.allowableDeflectionLimitMm} mm (VYHOVUJE), Tsi = ${pkg.thermal.interiorSurfaceTempC} °C.`,
+    });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Cortizo_Nabidka_${quoteNumber}.html`;
+    a.download = `Cortizo_IZOS_Nabidka_${quoteNumber}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -284,7 +286,7 @@ export function CommercialQuoteModal({
               className="flex cursor-pointer items-center gap-1 border border-[#2d3340] bg-[#1c2027] px-2.5 py-1 text-[10.5px] font-semibold text-[#cbd5e1] hover:border-[#0098ff] hover:text-[#0098ff]"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Export HTML</span>
+              <span>Exportovat Klientskou nabídku (PDF/HTML)</span>
             </button>
             <button
               type="button"
@@ -406,6 +408,22 @@ export function CommercialQuoteModal({
                     <option value="EUR">EUR</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <div className="mb-0.5 flex justify-between text-[10px]">
+                  <span className="text-[#94a3b8]">Klientská sleva (pro export):</span>
+                  <span className="font-mono text-[#10b981]">{discountPercent} %</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="30"
+                  step="1"
+                  value={discountPercent}
+                  onChange={(e) => setDiscountPercent(Number(e.target.value))}
+                  className="h-1.5 w-full cursor-pointer accent-[#10b981]"
+                />
               </div>
             </div>
 

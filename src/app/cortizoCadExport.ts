@@ -1,4 +1,12 @@
+import * as THREE from 'three';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import type { WinterGardenParams } from '../render/FusionSceneManager';
+import { resolveIzosGlassSpec } from '../render/izoGlassCatalog';
+import { saveFileSmart, exportManufacturingFolder, type ManufacturingFolderResult } from '../platform/nativeDesktopBridge';
+import type { UserParameterDef } from './userParametersEngine';
+import type { FeatureTimelineItem } from './featureTimelineStore';
 import type { CortizoKernelSnapshot } from './cortizoCadKernelEngine';
+import { computeFootprintGeometryMetrics } from './cortizoDagProductionBridge';
 
 function dxfLine(layer: string, x1: number, y1: number, x2: number, y2: number, color = 7): string {
   return [
@@ -284,3 +292,246 @@ export function exportCncToIsoGCode(snapshot: CortizoKernelSnapshot): string {
   emit('M30 ( KONEC PROGRAMU )');
   return lines.join('\n');
 }
+
+export interface StlExportResult {
+  readonly byteLength: number;
+  readonly triangleCount: number;
+  readonly buffer: Uint8Array;
+}
+
+/**
+ * Vyexportuje libovolný Three.js Object3D uzel (např. rootModelGroup sestavy zimní zahrady)
+ * do binárního souboru .STL v milimetrovém měřítku 1:1.
+ */
+export function exportModelToStl(object3d: THREE.Object3D): StlExportResult {
+  const exporter = new STLExporter();
+  object3d.updateMatrixWorld(true);
+  const view = exporter.parse(object3d, { binary: true });
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  const triangleCount =
+    view.byteLength >= 84 ? view.getUint32(80, true) : 0;
+
+  return {
+    byteLength: view.byteLength,
+    triangleCount,
+    buffer: bytes,
+  };
+}
+
+export function downloadModelStl(
+  object3d: THREE.Object3D,
+  filename = 'Cortizo_Winter_Garden.stl',
+): StlExportResult {
+  const res = exportModelToStl(object3d);
+  const arrayCopy = new Uint8Array(res.buffer.byteLength);
+  arrayCopy.set(res.buffer);
+  const blob = new Blob([arrayCopy], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return res;
+}
+
+export interface IzosGlassOrderSpec {
+  readonly wallSpec: ReturnType<typeof resolveIzosGlassSpec>;
+  readonly roofSpec: ReturnType<typeof resolveIzosGlassSpec>;
+  readonly wallAreaM2: number;
+  readonly roofAreaM2: number;
+  readonly wallWeightKg: number;
+  readonly roofWeightKg: number;
+  readonly totalWeightKg: number;
+  readonly summaryText: string;
+}
+
+export function exportIzosGlassOrderSpec(params: WinterGardenParams): IzosGlassOrderSpec {
+  const wallSpec = resolveIzosGlassSpec(params.glassTint, params.glassType, 'wall');
+  const roofSpec = resolveIzosGlassSpec(params.roofGlassTint, params.glassType, 'roof');
+  const metrics = computeFootprintGeometryMetrics(params);
+  const wallWeightKg = Math.round(metrics.wallGlassAreaM2 * wallSpec.weightKgM2);
+  const roofWeightKg = Math.round(metrics.roofGlassAreaM2 * roofSpec.weightKgM2);
+  const totalWeightKg = wallWeightKg + roofWeightKg;
+
+  const summaryText = [
+    `OBJEDNÁVKOVÝ LIST ZASKLENÍ — IZOS SKLO (ČR)`,
+    `Sestava: ${params.widthMm} × ${params.depthMm} mm (H1 ${params.frontHeightMm} / H2 ${params.ridgeHeightMm} mm)`,
+    ``,
+    `1) STĚNOVÉ ZASKLENÍ: ${wallSpec.name}`,
+    `   Složení: ${wallSpec.composition}`,
+    `   Ug = ${wallSpec.ug} W/m²K | Lt = ${wallSpec.lt}% | g = ${wallSpec.g}% | Plocha ${metrics.wallGlassAreaM2} m² | Hmotnost ${wallWeightKg} kg`,
+    ``,
+    `2) STŘEŠNÍ ZASKLENÍ: ${roofSpec.name}`,
+    `   Složení: ${roofSpec.composition}`,
+    `   Ug = ${roofSpec.ug} W/m²K | Lt = ${roofSpec.lt}% | g = ${roofSpec.g}% | Plocha ${metrics.roofGlassAreaM2} m² | Hmotnost ${roofWeightKg} kg`,
+    ``,
+    `CELKOVÁ PLOCHA SKEL: ${Math.round((metrics.wallGlassAreaM2 + metrics.roofGlassAreaM2) * 100) / 100} m²`,
+    `CELKOVÁ HMOTNOST SKEL: ${totalWeightKg} kg`,
+  ].join('\n');
+
+  return {
+    wallSpec,
+    roofSpec,
+    wallAreaM2: metrics.wallGlassAreaM2,
+    roofAreaM2: metrics.roofGlassAreaM2,
+    wallWeightKg,
+    roofWeightKg,
+    totalWeightKg,
+    summaryText,
+  };
+}
+
+/**
+ * Vyexportuje pouze viditelná 3D konstrukční tělesa (bez mřížky, světel, CSS2D popisků,
+ * hranových překryvů LineSegments2 a gizmo helperů) do binárního .STL souboru.
+ */
+export async function exportSceneToBinarySTL(
+  sceneGroup: THREE.Object3D,
+  filename = 'Cortizo_Winter_Garden_Assembly.stl',
+): Promise<{ readonly saved: boolean; readonly pathOrFilename: string; readonly triangleCount: number; readonly byteLength: number }> {
+  const cleanGroup = new THREE.Group();
+  sceneGroup.updateMatrixWorld(true);
+
+  sceneGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+    if (obj.userData.isBrepEdgeOverlay || obj.userData.isSectionHelper) return;
+    if (obj.name.toLowerCase().includes('helper') || obj.name.toLowerCase().includes('gizmo')) return;
+    const geom = obj.geometry;
+    if (!geom || !geom.getAttribute('position')) return;
+
+    const cloned = new THREE.Mesh(geom.clone(), new THREE.MeshBasicMaterial());
+    cloned.geometry.applyMatrix4(obj.matrixWorld);
+    cleanGroup.add(cloned);
+  });
+
+  const result = exportModelToStl(cleanGroup);
+
+  cleanGroup.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.geometry.dispose();
+      if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+      else obj.material.dispose();
+    }
+  });
+
+  const saveRes = await saveFileSmart({
+    defaultFilename: filename,
+    content: result.buffer,
+    mimeType: 'application/octet-stream',
+    filters: [{ name: 'Binární STL 3D model', extensions: ['stl'] }],
+  });
+
+  return {
+    saved: saveRes.saved,
+    pathOrFilename: saveRes.pathOrFilename,
+    triangleCount: result.triangleCount,
+    byteLength: result.byteLength,
+  };
+}
+
+export interface FcadProjectFile {
+  readonly format: 'fcad-project';
+  readonly version: '2.4';
+  readonly projectName: string;
+  readonly clientName: string;
+  readonly params: WinterGardenParams;
+  readonly userParameters: readonly UserParameterDef[];
+  readonly timelineNodes: readonly FeatureTimelineItem[];
+  readonly savedAtIso: string;
+}
+
+export function serializeFcadProject(
+  projectName: string,
+  clientName: string,
+  params: WinterGardenParams,
+  userParameters: readonly UserParameterDef[] = [],
+  timelineNodes: readonly FeatureTimelineItem[] = [],
+): string {
+  const payload: FcadProjectFile = {
+    format: 'fcad-project',
+    version: '2.4',
+    projectName,
+    clientName,
+    params,
+    userParameters,
+    timelineNodes,
+    savedAtIso: new Date().toISOString(),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseFcadProject(rawJson: string): FcadProjectFile {
+  const parsed = JSON.parse(rawJson) as Partial<FcadProjectFile>;
+  if (!parsed || typeof parsed !== 'object' || !parsed.params || typeof parsed.params !== 'object') {
+    throw new Error('Neplatný formát souboru .fcad.json — chybí parametry modelu.');
+  }
+  return {
+    format: 'fcad-project',
+    version: '2.4',
+    projectName: typeof parsed.projectName === 'string' && parsed.projectName.trim() ? parsed.projectName : 'Importovaný projekt Cortizo',
+    clientName: typeof parsed.clientName === 'string' ? parsed.clientName : 'B2B Investor',
+    params: parsed.params,
+    userParameters: Array.isArray(parsed.userParameters) ? parsed.userParameters : [],
+    timelineNodes: Array.isArray(parsed.timelineNodes) ? parsed.timelineNodes : [],
+    savedAtIso: typeof parsed.savedAtIso === 'string' ? parsed.savedAtIso : new Date().toISOString(),
+  };
+}
+
+export async function exportCompleteOrderPackage(
+  projectName: string,
+  params: WinterGardenParams,
+  sceneGroup: THREE.Object3D,
+  dxfData?: string,
+): Promise<ManufacturingFolderResult | null> {
+  const izos = exportIzosGlassOrderSpec(params);
+  const bomCsv = [
+    'Typ;Kód;Položka;Hodnota;Jednotka;Poznámka',
+    `Profil;COR-70-POST;Rohový sloupek 90°;4;ks;Výška ${params.frontHeightMm}/${params.ridgeHeightMm} mm`,
+    `Profil;COR-ROOF-RAFTER;Střešní krokev 50×120 mm;${params.rafterCount};ks;Rozpětí ${params.depthMm} mm`,
+    `Sklo;IZOS-WALL;${izos.wallSpec.name};${izos.wallAreaM2};m2;${izos.wallWeightKg} kg`,
+    `Sklo;IZOS-ROOF;${izos.roofSpec.name};${izos.roofAreaM2};m2;${izos.roofWeightKg} kg`,
+  ].join('\n');
+
+  const safeDxf =
+    dxfData ??
+    [
+      '0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1009', '0', 'ENDSEC',
+      '0', 'SECTION', '2', 'ENTITIES',
+      dxfRect('FRAME', 0, 0, params.widthMm, params.depthMm, 7),
+      dxfText('DIMS', 50, -120, 48, `CORTIZO ${params.widthMm}x${params.depthMm} mm`, 5),
+      '0', 'ENDSEC', '0', 'EOF',
+    ].join('\n');
+
+  const stlGroup = new THREE.Group();
+  sceneGroup.updateMatrixWorld(true);
+  sceneGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+    if (obj.userData.isBrepEdgeOverlay || obj.userData.isSectionHelper) return;
+    const geom = obj.geometry;
+    if (!geom || !geom.getAttribute('position')) return;
+    const clone = new THREE.Mesh(geom.clone(), new THREE.MeshBasicMaterial());
+    clone.geometry.applyMatrix4(obj.matrixWorld);
+    stlGroup.add(clone);
+  });
+  const stlRes = exportModelToStl(stlGroup);
+  stlGroup.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.geometry.dispose();
+      if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+      else obj.material.dispose();
+    }
+  });
+
+  return exportManufacturingFolder({
+    projectName,
+    bomCsv,
+    izosOrderSpec: izos.summaryText,
+    dxfData: safeDxf,
+    stlBytes: stlRes.buffer,
+  });
+}
+
+

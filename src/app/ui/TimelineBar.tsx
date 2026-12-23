@@ -2,6 +2,8 @@ import { useState } from 'react';
 import {
   Box,
   CircleDot,
+  Eye,
+  EyeOff,
   FastForward,
   Layers,
   Move3d,
@@ -13,8 +15,10 @@ import {
   SkipForward,
   Square,
   Terminal,
+  Trash2,
   Wrench,
 } from 'lucide-react';
+import type { FeatureTimelineItem } from '../featureTimelineStore';
 
 export interface TimelineFeature {
   readonly id: string;
@@ -27,9 +31,19 @@ export interface TimelineBarProps {
   readonly activeStep: number;
   readonly onStepChange: (step: number) => void;
   readonly onExecuteCommand?: (cmd: string) => void;
+  readonly csgFeatures?: readonly FeatureTimelineItem[];
+  readonly onToggleSuppressCsg?: (id: string) => void;
+  readonly onDeleteCsg?: (id: string) => void;
 }
 
-export function TimelineBar({ activeStep, onStepChange, onExecuteCommand }: TimelineBarProps) {
+export function TimelineBar({
+  activeStep,
+  onStepChange,
+  onExecuteCommand,
+  csgFeatures = [],
+  onToggleSuppressCsg,
+  onDeleteCsg,
+}: TimelineBarProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [cmdText, setCmdText] = useState('');
 
@@ -188,6 +202,48 @@ export function TimelineBar({ activeStep, onStepChange, onExecuteCommand }: Time
             </div>
           );
         })}
+
+        {csgFeatures.filter((f) => f.csgSpec).length > 0 && (
+          <div className="ml-1 flex items-center gap-1 border-l border-[#2d3340] pl-2 shrink-0">
+            {csgFeatures
+              .filter((f) => f.csgSpec)
+              .map((feat) => (
+                <div
+                  key={feat.id}
+                  data-testid={`timeline-csg-${feat.id}`}
+                  className={`flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-mono ${
+                    feat.suppressed
+                      ? 'border-dashed border-[#475569] bg-[#14161c] text-[#64748b] line-through'
+                      : 'border-[#0098ff]/60 bg-[#172233] text-[#7dd3fc]'
+                  }`}
+                  title={feat.paramsSummary}
+                >
+                  <Scissors className="h-2.5 w-2.5 shrink-0" />
+                  <span className="max-w-[130px] truncate">{feat.name}</span>
+                  {onToggleSuppressCsg && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleSuppressCsg(feat.id)}
+                      title={feat.suppressed ? 'Obnovit prvek (Unsuppress)' : 'Potlačit prvek (Suppress)'}
+                      className="cursor-pointer p-0.5 text-[#94a3b8] hover:text-white"
+                    >
+                      {feat.suppressed ? <EyeOff className="h-2.5 w-2.5" /> : <Eye className="h-2.5 w-2.5" />}
+                    </button>
+                  )}
+                  {onDeleteCsg && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCsg(feat.id)}
+                      title="Smazat CSG prvek a přestavět model"
+                      className="cursor-pointer p-0.5 text-[#94a3b8] hover:text-rose-400"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
+        )}
       </div>
 
       {/* 3. CAD Příkazová řádka (AutoCAD / Fusion CLI) */}

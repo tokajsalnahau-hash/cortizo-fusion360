@@ -1,5 +1,11 @@
 import { AppShell } from './app/ui/AppShell';
+import { DiagnosticsOverlayHost, SystemErrorBoundary } from './app/ui/SystemErrorBoundary';
 
 export default function App() {
-  return <AppShell />;
+  return (
+    <SystemErrorBoundary>
+      <AppShell />
+      <DiagnosticsOverlayHost />
+    </SystemErrorBoundary>
+  );
 }

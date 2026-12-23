@@ -1,8 +1,45 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { attachCrossHatchSectionShader } from './sectionHatchShader';
 import { loadExternalCadAssembly, type LoadedCadAssemblyResult } from './CADLoader';
+import {
+  disposeObject3D,
+  PerformanceGuard,
+  type PerformanceTelemetry,
+} from './PerformanceGuard';
+import {
+  createIzosGlassMaterial,
+  resolveIzosGlassSpec,
+  resolveViewportThemeSpec,
+  type IzosGlassId,
+  type ViewportThemeId,
+  type ViewportThemeSpec,
+} from './izoGlassCatalog';
+
+export type TransformGizmoMode = 'off' | 'translate' | 'rotate';
+export type SunSeasonId = 'summer' | 'equinox' | 'winter';
+
+export interface SunPathState {
+  readonly enabled: boolean;
+  readonly season: SunSeasonId;
+  readonly hour: number; // 6..20
+  readonly latitudeDeg?: number; // default 50.08°N (Praha)
+}
+
+export interface SunPathReadout {
+  readonly azimuthDeg: number;
+  readonly elevationDeg: number;
+  readonly isNight: boolean;
+}
 
 export type CzechSnowZoneId = 'I' | 'II' | 'III' | 'IV' | 'V' | 'VI' | 'VII' | 'VIII';
 export type FootprintShape = 'rectangle' | 'l-shape' | 'angled';
@@ -16,6 +53,9 @@ export interface WinterGardenParams {
   readonly frontSliderSashes: number; // 2, 3, 4
   readonly finish: 'ral-7016' | 'anodized' | 'ral-9016' | 'woodgrain';
   readonly glassType: 'triple-vsg' | 'double-vsg';
+  readonly glassTint?: IzosGlassId;
+  readonly roofGlassTint?: IzosGlassId;
+  readonly viewportTheme?: ViewportThemeId;
   readonly showDimensions: boolean;
   readonly snowZone?: CzechSnowZoneId;
   readonly snowLocation?: string;
@@ -30,6 +70,13 @@ export interface WinterGardenParams {
   readonly ventOpenRatio?: number;
   readonly screenBlindRatio?: number;
   readonly ledLightsOn?: boolean;
+  readonly windZone?: 'I' | 'II' | 'III' | 'IV' | 'V';
+  readonly boundaryDistanceM?: number;
+  readonly wallSillHeightMm?: number;
+  readonly isHeatedSpace?: boolean;
+  readonly showJointDetail?: boolean;
+  readonly eticsThicknessMm?: number;
+  readonly houseEaveHeightMm?: number;
 }
 
 export interface CadSceneNode {
@@ -68,38 +115,80 @@ export interface MeasureResult {
   readonly angleDeg: number;
 }
 
+function detectSoftwareGl(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Autodesk Fusion 360 Style 3D Scene Manager
- * - Photo Booth vertical gradient background (#f2f4f7 -> #e6e9ed -> #d8dde3)
- * - Adaptive Ground Plane grid (100 mm / 1000 mm) with RGB axes (X: red, Y: green, Z: blue)
- * - Shaded with Visible Edges Only (EdgesGeometry > 15°, color #1f2937, opacity 0.65)
- * - Physically Based Materials: RAL 7016 Anthracite, Anodized Silver, Insulated Triple Glass, EPDM Rubber, Stainless Hardware
- * - Procedural Cortizo Winter Garden parametric assembly
- * - Real-time camera sync for ViewCube
+ * - Multi-theme colorful Studio Daylight / Fusion Light / Dark Slate / CAD Blueprint gradients (SRGBColorSpace)
+ * - Realistic colored PBR architectural house & garden terrace context
+ * - Authentic IZOS separate wall & roof MeshPhysicalMaterial glazing
+ * - LineSegments2 (1.5px) B-Rep edge contours with polygonOffset
+ * - Smooth 300ms Quaternion SLERP camera transitions & CSS2DRenderer 3D measure labels
  */
 export class FusionSceneManager {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly labelRenderer: CSS2DRenderer;
+  private readonly isSoftwareGl: boolean;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly orthoCamera: THREE.OrthographicCamera;
   private activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   private isOrtho = false;
   private readonly controls: OrbitControls;
+  private readonly performanceGuard: PerformanceGuard;
+  private transformControls!: TransformControls;
+  private transformGizmoMode: TransformGizmoMode = 'off';
+  private onContextLossCallbacks: Array<(lost: boolean) => void> = [];
+  private resizeObserver: ResizeObserver | null = null;
+  private contextLostHandler: ((e: Event) => void) | null = null;
+  private contextRestoredHandler: (() => void) | null = null;
 
   // Visual style & theme
   private displayStyle: DisplayStyle = 'shaded-edges';
-  private readonly edgeObjects: THREE.LineSegments[] = [];
+  private activeViewportTheme: ViewportThemeId = 'studio-daylight';
+  private readonly edgeObjects: Array<LineSegments2 | THREE.LineSegments> = [];
+  private readonly edgeMaterials: LineMaterial[] = [];
   private readonly meshObjects = new Map<string, THREE.Mesh>();
   private readonly categoryGroups = new Map<string, THREE.Group>();
 
-  // Lighting
+  // Post-processing (GTAO ambient occlusion in profile joints & corners)
+  private composer: EffectComposer | null = null;
+  private renderPass: RenderPass | null = null;
+  private gtaoPass: GTAOPass | null = null;
+  private outputPass: OutputPass | null = null;
+
+  // Lighting & background
   private keyLight!: THREE.DirectionalLight;
   private fillLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
+  private backgroundTexture: THREE.CanvasTexture | null = null;
   private groundGrid!: THREE.Group;
   private groundShadowMesh!: THREE.Mesh;
+  private minorGrid!: THREE.GridHelper;
+  private majorGrid!: THREE.GridHelper;
+  private readonly textureCache = new Map<string, THREE.CanvasTexture>();
+  private onAfterRebuildCallback: (() => void) | null = null;
+  private sunPathState: SunPathState = {
+    enabled: false,
+    season: 'summer',
+    hour: 13,
+    latitudeDeg: 50.08,
+  };
 
   // Model & dimensions
   private readonly rootModelGroup = new THREE.Group();
@@ -112,6 +201,20 @@ export class FusionSceneManager {
   private readonly originalMaterials = new Map<string, THREE.Material | THREE.Material[]>();
   private highlightMaterial!: THREE.MeshStandardMaterial;
   private studioEnvTexture: THREE.Texture | null = null;
+
+  // Smooth 300ms Quaternion SLERP camera transition state
+  private cameraTransition: {
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    startTarget: THREE.Vector3;
+    endTarget: THREE.Vector3;
+    startQuat: THREE.Quaternion;
+    endQuat: THREE.Quaternion;
+    startDist: number;
+    endDist: number;
+    elapsedSec: number;
+    durationSec: number;
+  } | null = null;
 
   // Interactive 3D kinematics (animated via smooth damping in render loop)
   private readonly kinematicClock = new THREE.Clock();
@@ -192,31 +295,37 @@ export class FusionSceneManager {
     frontSliderSashes: 2,
     finish: 'ral-7016',
     glassType: 'triple-vsg',
+    glassTint: 'izos-energy-plus',
+    roofGlassTint: 'izos-protect-vsg',
+    viewportTheme: 'studio-daylight',
     showDimensions: true,
     footprintShape: 'rectangle',
     wingWidthMm: 2200,
     wingDepthMm: 1800,
     chamferWidthMm: 1100,
     chamferDepthMm: 1100,
+    houseContext: true,
   };
 
   constructor(container: HTMLElement) {
     this.container = container;
+    this.isSoftwareGl = detectSoftwareGl();
+    this.performanceGuard = new PerformanceGuard(this.isSoftwareGl);
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
 
-    // 1. Scene
+    // 1. Scene & Bright Studio Daylight Gradient Background
     this.scene = new THREE.Scene();
-
-    // Photo Booth vertical gradient background
-    this.scene.background = this.createPhotoBoothBackground();
+    const initialTheme = resolveViewportThemeSpec(this.activeViewportTheme);
+    this.scene.background = this.createPhotoBoothBackground(initialTheme);
+    this.scene.fog = new THREE.Fog(initialTheme.fogHex, 16000, 42000);
 
     // 2. Cameras
     const aspect = width / height;
     this.camera = new THREE.PerspectiveCamera(40, aspect, 10, 50000);
-    this.camera.position.set(3800, 3200, 5200);
+    this.camera.position.set(5800, 4200, 6800);
 
-    const orthoFrustum = 3200;
+    const orthoFrustum = 3600;
     this.orthoCamera = new THREE.OrthographicCamera(
       (-orthoFrustum * aspect) / 2,
       (orthoFrustum * aspect) / 2,
@@ -229,35 +338,108 @@ export class FusionSceneManager {
 
     this.activeCamera = this.camera;
 
-    // 3. WebGL Renderer (MSAA + ACES Filmic + Clipping + Stencil)
+    // 3. WebGL Renderer (MSAA + ACES Filmic + SRGBColorSpace + Clipping + Stencil)
+    const initQuality = this.performanceGuard.getQualitySettings();
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !this.isSoftwareGl,
       stencil: true,
       powerPreference: 'high-performance',
       alpha: false,
     });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(initQuality.pixelRatio);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.toneMappingExposure = initialTheme.exposure;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.localClippingEnabled = true;
 
     container.appendChild(this.renderer.domElement);
 
+    // WebGL Context Loss & Auto-Recovery
+    this.contextLostHandler = (evt: Event) => {
+      evt.preventDefault();
+      this.performanceGuard.setContextLost(true);
+      for (const cb of this.onContextLossCallbacks) cb(true);
+    };
+    this.contextRestoredHandler = () => {
+      this.performanceGuard.setContextLost(false);
+      const theme = resolveViewportThemeSpec(this.activeViewportTheme);
+      this.setupLighting(theme);
+      this.disposePostProcessing();
+      if (!this.isSoftwareGl) {
+        this.setupPostProcessing(
+          this.container.clientWidth || 800,
+          this.container.clientHeight || 600,
+        );
+      }
+      this.rebuildWinterGarden(this.currentParams);
+      this.applySectionClippingToAll();
+      this.requestRender(4);
+      for (const cb of this.onContextLossCallbacks) cb(false);
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', this.contextLostHandler, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.contextRestoredHandler, false);
+
+    // 3A. Post-processing pipeline (GTAO contact shadows for profile joints; skipped on software WebGL)
+    if (!this.isSoftwareGl) {
+      this.setupPostProcessing(width, height);
+    }
+
+    // 3B. CSS2DRenderer for Floating 3D Measure Dimension Badges
+    this.labelRenderer = new CSS2DRenderer();
+    this.labelRenderer.setSize(width, height);
+    this.labelRenderer.domElement.style.position = 'absolute';
+    this.labelRenderer.domElement.style.top = '0';
+    this.labelRenderer.domElement.style.left = '0';
+    this.labelRenderer.domElement.style.pointerEvents = 'none';
+    this.labelRenderer.domElement.style.zIndex = '5';
+    container.appendChild(this.labelRenderer.domElement);
+
     // 4. Orbit Controls
     this.controls = new OrbitControls(this.activeCamera, this.renderer.domElement);
-    this.controls.enableDamping = true;
+    this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.08;
     this.controls.target.set(2100, 1400, 1500);
-    this.controls.maxPolarAngle = Math.PI / 2 + 0.05; // don't go too far under ground
+    this.controls.maxPolarAngle = Math.PI / 2 + 0.05;
     this.controls.minDistance = 300;
-    this.controls.maxDistance = 25000;
+    this.controls.maxDistance = 26000;
+    this.controls.addEventListener('start', () => {
+      this.cameraTransition = null;
+      this.performanceGuard.setContinuousReason('orbit', true);
+    });
+    this.controls.addEventListener('end', () => {
+      this.performanceGuard.setContinuousReason('orbit', false);
+      this.requestRender(4);
+    });
+    this.controls.addEventListener('change', () => {
+      this.requestRender(2);
+    });
+
+    // 4B. 3D Transform Gizmo (Move / Copy [M] s krokem 1 mm / 15°)
+    this.transformControls = new TransformControls(this.activeCamera, this.renderer.domElement);
+    this.transformControls.setTranslationSnap(1);
+    this.transformControls.setRotationSnap(THREE.MathUtils.degToRad(15));
+    this.transformControls.addEventListener('dragging-changed', (event) => {
+      const dragging = Boolean((event as { value?: unknown }).value);
+      this.controls.enabled = !dragging;
+      this.performanceGuard.setContinuousReason('gizmo', dragging);
+      if (!dragging) {
+        this.suppressNextClick = true;
+      }
+      this.requestRender(2);
+    });
+    this.transformControls.addEventListener('objectChange', () => {
+      this.requestRender(2);
+    });
+    const gizmoHelper = this.transformControls.getHelper();
+    gizmoHelper.visible = false;
+    this.scene.add(gizmoHelper);
 
     // 5. Setup Lighting & Ground Grid
-    this.setupLighting();
-    this.setupGroundPlaneAndAxes();
+    this.setupLighting(initialTheme);
+    this.setupGroundPlaneAndAxes(initialTheme);
 
     // 6. Highlight material (Autodesk Blue selection glow)
     this.highlightMaterial = new THREE.MeshStandardMaterial({
@@ -287,177 +469,557 @@ export class FusionSceneManager {
     // 9. Event Listeners
     this.setupEvents();
 
-    // 10. Start render loop
+    // 10. Start render-on-demand loop
     this.startLoop();
 
     // Initial camera notification
     this.notifyCameraChange();
+    this.requestRender(4);
   }
 
-  private createPhotoBoothBackground(): THREE.CanvasTexture {
+  private createPhotoBoothBackground(theme: ViewportThemeSpec): THREE.CanvasTexture {
+    this.backgroundTexture?.dispose();
     const canvas = document.createElement('canvas');
     canvas.width = 16;
     canvas.height = 512;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      // Autodesk Fusion 360 Dark Theme gradient: #262a34 -> #1b1e26 -> #12151c
       const grad = ctx.createLinearGradient(0, 0, 0, 512);
-      grad.addColorStop(0.0, '#262a34');
-      grad.addColorStop(0.5, '#1b1e26');
-      grad.addColorStop(1.0, '#12151c');
+      grad.addColorStop(0.0, theme.skyTopHex);
+      grad.addColorStop(0.55, theme.skyMidHex);
+      grad.addColorStop(1.0, theme.skyBottomHex);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 16, 512);
     }
     const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
     texture.mapping = THREE.EquirectangularReflectionMapping;
+    texture.needsUpdate = true;
+    this.backgroundTexture = texture;
     return texture;
   }
 
-  private setupLighting(): void {
-    // 1. Studio HDRI Image-Based Lighting (RoomEnvironment + PMREMGenerator)
+  private getPreservedTextures(): Set<THREE.Texture> {
+    const preserved = new Set<THREE.Texture>(this.textureCache.values());
+    if (this.studioEnvTexture) preserved.add(this.studioEnvTexture);
+    if (this.backgroundTexture) preserved.add(this.backgroundTexture);
+    if (this.zebraEnvMap) preserved.add(this.zebraEnvMap);
+    return preserved;
+  }
+
+  private setupPostProcessing(width: number, height: number): void {
+    if (this.isSoftwareGl) return;
+    const composer = new EffectComposer(this.renderer);
+    composer.setPixelRatio(this.performanceGuard.getQualitySettings().pixelRatio);
+    composer.setSize(width, height);
+
+    const renderPass = new RenderPass(this.scene, this.activeCamera);
+    composer.addPass(renderPass);
+
+    const gtaoPass = new GTAOPass(this.scene, this.activeCamera, width, height);
+    gtaoPass.output = GTAOPass.OUTPUT.Default;
+    gtaoPass.blendIntensity = 0.72;
+    gtaoPass.updateGtaoMaterial({
+      radius: 16,
+      distanceExponent: 1.5,
+      thickness: 1.2,
+      distanceFallOff: 1.0,
+      scale: 1.0,
+      samples: 16,
+      screenSpaceRadius: true,
+    });
+    gtaoPass.updatePdMaterial({
+      lumaPhi: 10,
+      depthPhi: 2,
+      normalPhi: 3,
+      radius: 4,
+      radiusExponent: 1,
+      rings: 2,
+      samples: 16,
+    });
+    composer.addPass(gtaoPass);
+
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    this.composer = composer;
+    this.renderPass = renderPass;
+    this.gtaoPass = gtaoPass;
+    this.outputPass = outputPass;
+  }
+
+  private disposePostProcessing(): void {
+    this.renderPass?.dispose();
+    this.gtaoPass?.dispose();
+    this.outputPass?.dispose();
+    this.composer?.dispose();
+    this.renderPass = null;
+    this.gtaoPass = null;
+    this.outputPass = null;
+    this.composer = null;
+  }
+
+  private createTerracePlankTexture(baseHex: string): THREE.CanvasTexture {
+    const cacheKey = `terracePlank:${baseHex}`;
+    const cached = this.textureCache.get(cacheKey);
+    if (cached) return cached;
+
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, size, size);
+      const plankH = size / 4;
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+        ctx.fillRect(0, i * plankH, size, plankH);
+        ctx.fillStyle = 'rgba(40,28,18,0.28)';
+        ctx.fillRect(0, i * plankH, size, 2);
+      }
+      ctx.fillStyle = 'rgba(40,28,18,0.22)';
+      ctx.fillRect(size / 2, 0, 2, size / 2);
+      ctx.fillRect(size / 4, size / 2, 2, size / 2);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 5);
+    tex.needsUpdate = true;
+    this.textureCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  private createGardenLawnTexture(baseHex: string): THREE.CanvasTexture {
+    const cacheKey = `gardenLawn:${baseHex}`;
+    const cached = this.textureCache.get(cacheKey);
+    if (cached) return cached;
+
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 420; i++) {
+        const x = (i * 73) % size;
+        const y = (i * 137) % size;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(18,52,16,0.12)';
+        ctx.fillRect(x, y, 4, 2);
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(16, 16);
+    tex.needsUpdate = true;
+    this.textureCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
+   * Procedurální mikro-textura broušeného hliníku / komaxitu (Sabia / Noir) pro realistické lámané odlesky
+   */
+  private createAluminumMicroGrainTexture(brushed: boolean): THREE.CanvasTexture {
+    const cacheKey = `aluminumMicroGrain:${brushed ? 'brushed' : 'powder'}`;
+    const cached = this.textureCache.get(cacheKey);
+    if (cached) return cached;
+
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, 0, size, size);
+      if (brushed) {
+        for (let y = 0; y < size; y++) {
+          const v = 112 + Math.floor(Math.sin(y * 1.7) * 14 + ((y * 53) % 19));
+          ctx.fillStyle = `rgb(${v},${v},${v})`;
+          ctx.fillRect(0, y, size, 1);
+        }
+      } else {
+        for (let i = 0; i < 6500; i++) {
+          const x = (i * 97 + (i >> 3) * 13) % size;
+          const y = (i * 53 + (i >> 2) * 29) % size;
+          const v = 104 + (i % 48);
+          ctx.fillStyle = `rgb(${v},${v},${v})`;
+          ctx.fillRect(x, y, 2, 2);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 6);
+    tex.needsUpdate = true;
+    this.textureCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
+   * Procedurální jemná štuková mapa pro fasádní omítku ETICS
+   */
+  private createStuccoBumpTexture(): THREE.CanvasTexture {
+    const cacheKey = 'stuccoBump';
+    const cached = this.textureCache.get(cacheKey);
+    if (cached) return cached;
+
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 5200; i++) {
+        const x = (i * 89 + (i >> 4) * 17) % size;
+        const y = (i * 131 + (i >> 3) * 7) % size;
+        const v = 96 + (i % 64);
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.fillRect(x, y, 2, 2);
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(8, 6);
+    tex.needsUpdate = true;
+    this.textureCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
+   * Neutrální inženýrská softbox kopule (čistě bílé stropní a boční pásy místo nažloutlého RoomEnvironment)
+   */
+  private buildNeutralStudioSoftboxScene(): THREE.Scene {
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color('#202631');
+
+    // Chladná neutrální podlaha kopule
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(32, 32),
+      new THREE.MeshBasicMaterial({ color: '#39414e', side: THREE.DoubleSide }),
+    );
+    floor.rotation.x = Math.PI / 2;
+    floor.position.y = -4;
+    envScene.add(floor);
+
+    // Mírně chladná zadní báze pro čisté odrazy ve skle IZOS
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(20, 24, 16),
+      new THREE.MeshBasicMaterial({ color: '#cfd8e4', side: THREE.BackSide }),
+    );
+    envScene.add(dome);
+
+    const makeStrip = (
+      w: number,
+      h: number,
+      color: string,
+      pos: [number, number, number],
+      lookAt: [number, number, number] = [0, 0, 0],
+    ) => {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+      );
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+      envScene.add(m);
+    };
+
+    // Hlavní stropní softboxy (čistá neutrální bílá 5800K)
+    makeStrip(14, 4.5, '#ffffff', [0, 9.5, 2]);
+    makeStrip(10, 3.0, '#f0f6ff', [-6, 8.2, -3]);
+    makeStrip(10, 3.0, '#ffffff', [6.5, 7.8, 3.5]);
+    // Boční kontrastní pruhy pro čitelné lomy na hliníkových profilech
+    makeStrip(4.0, 9.0, '#e8f1ff', [-11, 2.5, 4]);
+    makeStrip(4.5, 8.0, '#fffdf7', [11, 2.5, 3]);
+    makeStrip(16, 2.2, '#dbe8f8', [0, 4.2, -12]);
+
+    return envScene;
+  }
+
+  private setupLighting(theme: ViewportThemeSpec): void {
+    // 1. Neutral Engineering Studio Softbox HDRI (PMREMGenerator)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    const softboxEnv = this.buildNeutralStudioSoftboxScene();
+    const envTarget = pmrem.fromScene(softboxEnv, 0.035);
     this.studioEnvTexture = envTarget.texture;
     this.scene.environment = this.studioEnvTexture;
-    this.scene.environmentIntensity = 0.62;
-    roomEnv.dispose();
+    this.scene.environmentIntensity = theme.envIntensity;
+    disposeObject3D(softboxEnv);
     pmrem.dispose();
 
-    // 2. Hemisphere fill light
-    this.hemiLight = new THREE.HemisphereLight('#f1f5f9', '#1e293b', 0.65);
+    // 2. Hemisphere fill light (warm sky / organic ground bounce)
+    this.hemiLight = new THREE.HemisphereLight(
+      theme.hemiSkyHex,
+      theme.hemiGroundHex,
+      theme.hemiIntensity,
+    );
     this.scene.add(this.hemiLight);
 
-    // Key directional light with soft ground shadow
-    this.keyLight = new THREE.DirectionalLight('#ffffff', 1.45);
-    this.keyLight.position.set(5000, 9000, 6000);
-    this.keyLight.castShadow = true;
+    // 3. Key directional sun/softbox light with soft ground shadow
+    this.keyLight = new THREE.DirectionalLight(theme.keyLightHex, theme.keyIntensity);
+    this.keyLight.position.set(5500, 9500, 6500);
+    this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 2048;
     this.keyLight.shadow.mapSize.height = 2048;
     this.keyLight.shadow.camera.near = 500;
     this.keyLight.shadow.camera.far = 25000;
-    this.keyLight.shadow.camera.left = -5000;
-    this.keyLight.shadow.camera.right = 5000;
-    this.keyLight.shadow.camera.top = 5000;
-    this.keyLight.shadow.camera.bottom = -5000;
+    this.keyLight.shadow.camera.left = -5500;
+    this.keyLight.shadow.camera.right = 5500;
+    this.keyLight.shadow.camera.top = 5500;
+    this.keyLight.shadow.camera.bottom = -5500;
     this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
-    // Fill Light
-    this.fillLight = new THREE.DirectionalLight('#94a3b8', 0.65);
-    this.fillLight.position.set(-6000, 4000, -4000);
+    // 4. Cool sky Fill Light
+    this.fillLight = new THREE.DirectionalLight(theme.fillLightHex, theme.fillIntensity);
+    this.fillLight.position.set(-6000, 4500, -4000);
     this.scene.add(this.fillLight);
 
-    // Rim light for edge definition
-    this.rimLight = new THREE.DirectionalLight('#38bdf8', 0.55);
-    this.rimLight.position.set(2000, 6000, -7000);
+    // 5. Rim light for crisp edge definition
+    this.rimLight = new THREE.DirectionalLight(theme.rimLightHex, theme.rimIntensity);
+    this.rimLight.position.set(2000, 6200, -7000);
     this.scene.add(this.rimLight);
   }
 
-  private setupGroundPlaneAndAxes(): void {
+  private setupGroundPlaneAndAxes(theme: ViewportThemeSpec): void {
     this.groundGrid = new THREE.Group();
 
     // 1. Soft contact shadow on ground
-    const shadowGeo = new THREE.PlaneGeometry(10000, 9000);
-    const shadowMat = new THREE.ShadowMaterial({ opacity: 0.35 });
+    const shadowGeo = new THREE.PlaneGeometry(11000, 10000);
+    const shadowMat = new THREE.ShadowMaterial({ opacity: 0.28 });
     this.groundShadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     this.groundShadowMesh.rotation.x = -Math.PI / 2;
     this.groundShadowMesh.position.set(2100, -1, 1500);
     this.groundShadowMesh.receiveShadow = true;
     this.groundGrid.add(this.groundShadowMesh);
 
-    // 2. Minor Grid (100 mm step) - Dark Theme
-    const minorGrid = new THREE.GridHelper(12000, 120, '#282e3b', '#202530');
-    minorGrid.position.set(2100, 0, 1500);
-    (minorGrid.material as THREE.Material).transparent = true;
-    (minorGrid.material as THREE.Material).opacity = 0.65;
-    this.groundGrid.add(minorGrid);
+    // 2. Minor Grid (100 mm step)
+    this.minorGrid = new THREE.GridHelper(
+      14000,
+      140,
+      theme.gridMinorCenterHex,
+      theme.gridMinorLineHex,
+    );
+    this.minorGrid.position.set(2100, 0, 1500);
+    (this.minorGrid.material as THREE.Material).transparent = true;
+    (this.minorGrid.material as THREE.Material).opacity = 0.5;
+    this.groundGrid.add(this.minorGrid);
 
-    // 3. Major Grid (1000 mm step) - Dark Theme
-    const majorGrid = new THREE.GridHelper(12000, 12, '#414b5f', '#323b4c');
-    majorGrid.position.set(2100, 0.5, 1500);
-    (majorGrid.material as THREE.Material).transparent = true;
-    (majorGrid.material as THREE.Material).opacity = 0.95;
-    this.groundGrid.add(majorGrid);
+    // 3. Major Grid (1000 mm step)
+    this.majorGrid = new THREE.GridHelper(
+      14000,
+      14,
+      theme.gridMajorCenterHex,
+      theme.gridMajorLineHex,
+    );
+    this.majorGrid.position.set(2100, 0.5, 1500);
+    (this.majorGrid.material as THREE.Material).transparent = true;
+    (this.majorGrid.material as THREE.Material).opacity = 0.85;
+    this.groundGrid.add(this.majorGrid);
 
-    // 4. Colored Origin Axes: X (Red #e03e3e), Y (Green #3ea33e), Z (Blue #2d6cdf)
+    // 4. Colored Origin Axes: X (Red #e03e3e), Y (Green #22c55e), Z (Blue #2563eb)
     const axisLength = 1500;
-    // X-Axis (Red)
     const xGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 1, 0),
-      new THREE.Vector3(axisLength, 1, 0),
+      new THREE.Vector3(0, 1.5, 0),
+      new THREE.Vector3(axisLength, 1.5, 0),
     ]);
-    const xMat = new THREE.LineBasicMaterial({ color: '#e03e3e', linewidth: 2 });
-    this.groundGrid.add(new THREE.Line(xGeo, xMat));
+    this.groundGrid.add(new THREE.Line(xGeo, new THREE.LineBasicMaterial({ color: '#e03e3e' })));
 
-    // Y-Axis (Green - UP in Three.js)
     const yGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(0, axisLength, 0),
     ]);
-    const yMat = new THREE.LineBasicMaterial({ color: '#3ea33e', linewidth: 2 });
-    this.groundGrid.add(new THREE.Line(yGeo, yMat));
+    this.groundGrid.add(new THREE.Line(yGeo, new THREE.LineBasicMaterial({ color: '#22c55e' })));
 
-    // Z-Axis (Blue)
     const zGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 1, 0),
-      new THREE.Vector3(0, 1, axisLength),
+      new THREE.Vector3(0, 1.5, 0),
+      new THREE.Vector3(0, 1.5, axisLength),
     ]);
-    const zMat = new THREE.LineBasicMaterial({ color: '#2d6cdf', linewidth: 2 });
-    this.groundGrid.add(new THREE.Line(zGeo, zMat));
+    this.groundGrid.add(new THREE.Line(zGeo, new THREE.LineBasicMaterial({ color: '#2563eb' })));
 
     this.scene.add(this.groundGrid);
   }
 
-  /**
-   * Builds the PBR Material Library for Cortizo Aluminum Systems
-   */
-  private createPbrMaterials(finish: WinterGardenParams['finish']) {
-    let aluColor = '#2c333a'; // RAL 7016 Anthracite default
-    let metalness = 0.35;
-    let roughness = 0.42;
+  public setViewportTheme(themeId: ViewportThemeId): void {
+    this.activeViewportTheme = themeId;
+    this.currentParams = { ...this.currentParams, viewportTheme: themeId };
+    const theme = resolveViewportThemeSpec(themeId);
 
-    if (finish === 'anodized') {
-      aluColor = '#d1d8e0';
-      metalness = 0.85;
-      roughness = 0.28;
-    } else if (finish === 'ral-9016') {
-      aluColor = '#f3f4f6';
-      metalness = 0.22;
-      roughness = 0.45;
-    } else if (finish === 'woodgrain') {
-      aluColor = '#4a2c17';
-      metalness = 0.08;
-      roughness = 0.65;
+    this.scene.background = this.createPhotoBoothBackground(theme);
+    this.scene.fog = new THREE.Fog(theme.fogHex, 16000, 42000);
+    this.scene.environmentIntensity = theme.envIntensity;
+    this.renderer.toneMappingExposure = theme.exposure;
+
+    this.keyLight.color.set(theme.keyLightHex);
+    this.keyLight.intensity = theme.keyIntensity;
+    this.fillLight.color.set(theme.fillLightHex);
+    this.fillLight.intensity = theme.fillIntensity;
+    this.rimLight.color.set(theme.rimLightHex);
+    this.rimLight.intensity = theme.rimIntensity;
+    this.hemiLight.color.set(theme.hemiSkyHex);
+    this.hemiLight.groundColor.set(theme.hemiGroundHex);
+    this.hemiLight.intensity = theme.hemiIntensity;
+
+    // Rebuild grid with theme colors and dispose old grid geometry/materials
+    const gridWasVisible = this.groundGrid.visible;
+    this.scene.remove(this.groundGrid);
+    disposeObject3D(this.groundGrid);
+    this.setupGroundPlaneAndAxes(theme);
+    this.groundGrid.visible = gridWasVisible;
+
+    for (const lMat of this.edgeMaterials) {
+      lMat.color.set(theme.edgeColorHex);
     }
 
-    // Aluminum RAL 7016 / Anodized
+    if (this.sunPathState.enabled) {
+      this.setSunPath(this.sunPathState);
+    }
+
+    this.rebuildHouseContext(this.currentParams);
+    this.requestRender(3);
+  }
+
+  public setOnAfterRebuild(cb: (() => void) | null): void {
+    this.onAfterRebuildCallback = cb;
+  }
+
+  /**
+   * Real Czech solar geometry (Praha 50.08°N / Brno / Ostrava) driving directional shadow keyLight.
+   */
+  public setSunPath(next: SunPathState): SunPathReadout {
+    this.sunPathState = { ...next };
+    const latRad = THREE.MathUtils.degToRad(next.latitudeDeg ?? 50.08);
+    const declinationDeg =
+      next.season === 'summer' ? 23.44 : next.season === 'winter' ? -23.44 : 0;
+    const decRad = THREE.MathUtils.degToRad(declinationDeg);
+    const hourAngleRad = THREE.MathUtils.degToRad((next.hour - 12) * 15);
+
+    const sinAlt =
+      Math.sin(latRad) * Math.sin(decRad) +
+      Math.cos(latRad) * Math.cos(decRad) * Math.cos(hourAngleRad);
+    const elevationRad = Math.asin(THREE.MathUtils.clamp(sinAlt, -1, 1));
+    const elevationDeg = THREE.MathUtils.radToDeg(elevationRad);
+
+    const cosAz =
+      (Math.sin(decRad) - Math.sin(elevationRad) * Math.sin(latRad)) /
+      Math.max(1e-5, Math.cos(elevationRad) * Math.cos(latRad));
+    let azimuthDeg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(cosAz, -1, 1)));
+    if (hourAngleRad > 0) {
+      azimuthDeg = 360 - azimuthDeg;
+    }
+
+    if (!next.enabled) {
+      const theme = resolveViewportThemeSpec(this.activeViewportTheme);
+      this.keyLight.position.set(5500, 9500, 6500);
+      this.keyLight.color.set(theme.keyLightHex);
+      this.keyLight.intensity = theme.keyIntensity;
+      this.requestRender(4);
+      return {
+        azimuthDeg: Math.round(azimuthDeg),
+        elevationDeg: Math.round(elevationDeg * 10) / 10,
+        isNight: elevationDeg <= 0,
+      };
+    }
+
+    const isNight = elevationDeg <= 1;
+    const effectiveAltRad = THREE.MathUtils.degToRad(Math.max(4, elevationDeg));
+    const azRad = THREE.MathUtils.degToRad(azimuthDeg);
+    const radius = 11500;
+    const centerX = this.currentParams.widthMm * 0.5;
+    const centerZ = this.currentParams.depthMm * 0.5;
+
+    // South is +Z, East is +X in winter garden coordinates
+    const sunX = centerX - Math.sin(azRad) * Math.cos(effectiveAltRad) * radius;
+    const sunY = Math.sin(effectiveAltRad) * radius;
+    const sunZ = centerZ - Math.cos(azRad) * Math.cos(effectiveAltRad) * radius;
+
+    this.keyLight.position.set(sunX, Math.max(800, sunY), sunZ);
+    this.keyLight.target.position.set(centerX, 600, centerZ);
+    this.keyLight.target.updateMatrixWorld();
+
+    if (isNight) {
+      this.keyLight.color.set('#64748b');
+      this.keyLight.intensity = 0.35;
+    } else if (elevationDeg < 18) {
+      this.keyLight.color.set('#ffd0a1');
+      this.keyLight.intensity = 1.65;
+    } else {
+      this.keyLight.color.set('#fffaf0');
+      this.keyLight.intensity = 2.35;
+    }
+
+    this.requestRender(4);
+    return {
+      azimuthDeg: Math.round(azimuthDeg),
+      elevationDeg: Math.round(elevationDeg * 10) / 10,
+      isNight,
+    };
+  }
+
+  /**
+   * Builds the PBR Material Library for Cortizo Aluminum Systems + Separate Wall & Roof IZOS Glass
+   */
+  private createPbrMaterials(
+    finish: WinterGardenParams['finish'],
+    glassType: WinterGardenParams['glassType'],
+    wallGlassTint?: IzosGlassId,
+    roofGlassTint?: IzosGlassId,
+  ) {
+    let aluColor = '#343b44'; // RAL 7016 Anthracite (Komaxit)
+    let metalness = 0.78;
+    let roughness = 0.32;
+    let isBrushed = false;
+
+    if (finish === 'anodized') {
+      aluColor = '#c8d1dc';
+      metalness = 0.88;
+      roughness = 0.25;
+      isBrushed = true;
+    } else if (finish === 'ral-9016') {
+      aluColor = '#eef2f6';
+      metalness = 0.26;
+      roughness = 0.38;
+    } else if (finish === 'woodgrain') {
+      aluColor = '#8d5324';
+      metalness = 0.1;
+      roughness = 0.58;
+      isBrushed = true;
+    }
+
+    const grainTex = this.createAluminumMicroGrainTexture(isBrushed);
     const aluminumMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(aluColor),
       metalness,
       roughness,
+      bumpMap: grainTex,
+      bumpScale: finish === 'woodgrain' ? 0.35 : 0.15,
+      roughnessMap: grainTex,
     });
 
-    // Insulated Safety Glass (VSG / ESG)
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#d8ecea'),
-      metalness: 0.04,
-      roughness: 0.06,
-      transmission: 0.82,
-      ior: 1.52,
-      thickness: 24,
-      transparent: true,
-      opacity: 0.45,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-    });
+    const wallSpec = resolveIzosGlassSpec(wallGlassTint, glassType, 'wall');
+    const roofSpec = resolveIzosGlassSpec(roofGlassTint, glassType, 'roof');
+
+    const wallGlassMat = createIzosGlassMaterial(wallSpec, this.isSoftwareGl);
+    const roofGlassMat = createIzosGlassMaterial(roofSpec, this.isSoftwareGl);
 
     // EPDM Rubber Gaskets
     const epdmMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#18181b'),
+      color: new THREE.Color('#1a1d24'),
       metalness: 0.0,
       roughness: 0.92,
     });
@@ -469,27 +1031,39 @@ export class FusionSceneManager {
       roughness: 0.20,
     });
 
-    // Edge contour material: high-contrast subtle edge for Dark Theme
-    const isDarkFinish = finish === 'ral-7016' || finish === 'woodgrain';
-    const edgeMat = new THREE.LineBasicMaterial({
-      color: new THREE.Color(isDarkFinish ? '#94a3b8' : '#1f2937'),
-      transparent: true,
-      opacity: isDarkFinish ? 0.45 : 0.65,
-    });
+    const width = this.container.clientWidth || 800;
+    const height = this.container.clientHeight || 600;
 
-    // Gutter material (slightly darker metallic)
+    // Dual-Weight B-Rep Sharp Edge Material synced with active viewport theme
+    const activeTheme = resolveViewportThemeSpec(this.activeViewportTheme);
+    const lineMat = new LineMaterial({
+      color: new THREE.Color(activeTheme.edgeColorHex).getHex(),
+      linewidth: 1.6,
+      transparent: true,
+      opacity: 0.78,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      resolution: new THREE.Vector2(width, height),
+    });
+    this.edgeMaterials.push(lineMat);
+
+    // Gutter material
     const gutterMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(finish === 'anodized' ? '#b0bac7' : '#222830'),
-      metalness: metalness + 0.1,
-      roughness: roughness - 0.05,
+      color: new THREE.Color(finish === 'anodized' ? '#b0bac7' : finish === 'ral-9016' ? '#e5e7eb' : '#262d36'),
+      metalness: Math.min(0.95, metalness + 0.08),
+      roughness: Math.max(0.18, roughness - 0.04),
+      bumpMap: grainTex,
+      bumpScale: 0.12,
     });
 
     return {
       aluminumMat,
-      glassMat,
+      wallGlassMat,
+      roofGlassMat,
       epdmMat,
       stainlessMat,
-      edgeMat,
+      lineMat,
       gutterMat,
     };
   }
@@ -521,6 +1095,7 @@ export class FusionSceneManager {
       ? Math.max(400, Math.min(Math.max(500, safeDepth - 600), rawParams.chamferDepthMm!))
       : Math.min(1100, Math.max(400, safeDepth - 600));
 
+    const nextTheme = rawParams.viewportTheme ?? this.activeViewportTheme;
     const params: WinterGardenParams = {
       ...rawParams,
       widthMm: safeWidth,
@@ -534,8 +1109,17 @@ export class FusionSceneManager {
       wingDepthMm: safeWingD,
       chamferWidthMm: safeChamferW,
       chamferDepthMm: safeChamferD,
+      glassTint: rawParams.glassTint ?? 'izos-energy-plus',
+      roofGlassTint: rawParams.roofGlassTint ?? 'izos-protect-vsg',
+      viewportTheme: nextTheme,
+      houseContext: rawParams.houseContext !== false,
     };
+
+    const themeChanged = nextTheme !== this.activeViewportTheme;
     this.currentParams = params;
+    if (themeChanged) {
+      this.setViewportTheme(nextTheme);
+    }
 
     // Sync target kinematics with params
     this.sliderTargetRatio = Math.max(0, Math.min(1, params.sliderOpenRatio ?? this.sliderTargetRatio));
@@ -543,22 +1127,53 @@ export class FusionSceneManager {
     this.screenTargetRatio = Math.max(0, Math.min(1, params.screenBlindRatio ?? this.screenTargetRatio));
     this.ledTargetIntensity = params.ledLightsOn !== undefined ? (params.ledLightsOn ? 1 : 0) : this.ledTargetIntensity;
 
-    // Clear old geometry
-    while (this.rootModelGroup.children.length > 0) {
-      const child = this.rootModelGroup.children[0]!;
+    // Detach transform gizmo cleanly before rebuilding tree
+    this.transformControls.detach();
+    this.transformControls.getHelper().visible = false;
+
+    // Strict VRAM Disposal of previous model subtrees
+    const toRemove: THREE.Object3D[] = [];
+    for (const child of this.rootModelGroup.children) {
+      if (child !== this.importedCadGroup) {
+        toRemove.push(child);
+      }
+    }
+    const preserveTextures = this.getPreservedTextures();
+
+    for (const child of toRemove) {
       this.rootModelGroup.remove(child);
-      if (child instanceof THREE.Group) {
-        child.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.geometry.dispose();
-          }
-        });
+      disposeObject3D(child, { preserveTextures });
+    }
+
+    for (const lMat of this.edgeMaterials) {
+      lMat.dispose();
+    }
+    this.edgeMaterials.length = 0;
+    this.requestRender(4);
+
+    // Retain imported CAD edge/mesh references while clearing Cortizo meshes
+    const importedIds = new Set<string>();
+    const importedEdges = new Set<LineSegments2 | THREE.LineSegments>();
+    this.importedCadGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        importedIds.add(String(obj.userData.id ?? obj.name));
+      } else if (obj instanceof THREE.LineSegments || obj instanceof LineSegments2) {
+        importedEdges.add(obj);
+      }
+    });
+
+    for (let i = this.edgeObjects.length - 1; i >= 0; i--) {
+      if (!importedEdges.has(this.edgeObjects[i]!)) {
+        this.edgeObjects.splice(i, 1);
+      }
+    }
+    for (const key of Array.from(this.meshObjects.keys())) {
+      if (!importedIds.has(key)) {
+        this.meshObjects.delete(key);
+        this.originalMaterials.delete(key);
       }
     }
 
-    this.edgeObjects.length = 0;
-    this.meshObjects.clear();
-    this.originalMaterials.clear();
     this.categoryGroups.clear();
     this.movableSliderParts.length = 0;
     this.skylightVentPivot = null;
@@ -566,7 +1181,12 @@ export class FusionSceneManager {
     this.ledStripMaterials.length = 0;
     this.interiorLedLights.length = 0;
 
-    const mats = this.createPbrMaterials(params.finish);
+    const mats = this.createPbrMaterials(
+      params.finish,
+      params.glassType,
+      params.glassTint,
+      params.roofGlassTint,
+    );
     const { widthMm, depthMm, frontHeightMm, ridgeHeightMm, rafterCount } = params;
 
     // Categories
@@ -595,7 +1215,7 @@ export class FusionSceneManager {
 
     this.rootModelGroup.add(catFrame, catSash, catDoor, catRoof, catGlass, catGasket, catHardware);
 
-    // Helper to register parts with sharp EdgesGeometry
+    // Helper to register parts with sharp LineSegments2 (1.5px) B-Rep edges
     const addPart = (
       parent: THREE.Group,
       id: string,
@@ -609,13 +1229,15 @@ export class FusionSceneManager {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(pos[0], pos[1], pos[2]);
       mesh.rotation.set(rot[0], rot[1], rot[2]);
-      mesh.castShadow = true;
+      mesh.castShadow = category !== 'glass';
       mesh.receiveShadow = true;
       mesh.userData = { id, name, category };
 
-      // Ostré hrany: EdgesGeometry > 15°
-      const edges = new THREE.EdgesGeometry(geo, 15);
-      const line = new THREE.LineSegments(edges, mats.edgeMat);
+      const edges = new THREE.EdgesGeometry(geo, 25);
+      const lineGeo = new LineSegmentsGeometry().fromEdgesGeometry(edges);
+      edges.dispose();
+      const line = new LineSegments2(lineGeo, mats.lineMat);
+      line.computeLineDistances();
       line.userData = { parentPartId: id };
       mesh.add(line);
       this.edgeObjects.push(line);
@@ -632,7 +1254,6 @@ export class FusionSceneManager {
     const postSize = 80;
     const frameDepth = 70;
 
-    // Přední levý rohový sloupek 90°
     const postGeo = new THREE.BoxGeometry(postSize, frontHeightMm, postSize);
     addPart(
       catFrame,
@@ -643,8 +1264,6 @@ export class FusionSceneManager {
       mats.aluminumMat,
       [postSize / 2, frontHeightMm / 2, depthMm - postSize / 2],
     );
-
-    // Přední pravý rohový sloupek 90°
     addPart(
       catFrame,
       'frame_post_front_right',
@@ -655,7 +1274,6 @@ export class FusionSceneManager {
       [widthMm - postSize / 2, frontHeightMm / 2, depthMm - postSize / 2],
     );
 
-    // Zadní levý stěnový napojovací sloupek
     const rearPostGeo = new THREE.BoxGeometry(postSize, ridgeHeightMm, postSize);
     addPart(
       catFrame,
@@ -666,8 +1284,6 @@ export class FusionSceneManager {
       mats.aluminumMat,
       [postSize / 2, ridgeHeightMm / 2, postSize / 2],
     );
-
-    // Zadní pravý stěnový napojovací sloupek
     addPart(
       catFrame,
       'frame_post_rear_right',
@@ -678,7 +1294,6 @@ export class FusionSceneManager {
       [widthMm - postSize / 2, ridgeHeightMm / 2, postSize / 2],
     );
 
-    // Spodní obvodový podkladový rám (parapet / sokl 40 mm)
     const baseSillGeo = new THREE.BoxGeometry(widthMm - postSize * 2, 40, frameDepth);
     addPart(
       catFrame,
@@ -690,7 +1305,6 @@ export class FusionSceneManager {
       [widthMm / 2, 20, depthMm - postSize / 2],
     );
 
-    // Horní přední nosný nadpražní profil (COR 4200 / COR 70) pod okapovým žlabem
     const frontHeaderGeo = new THREE.BoxGeometry(widthMm - postSize * 2, 70, frameDepth);
     addPart(
       catFrame,
@@ -702,7 +1316,6 @@ export class FusionSceneManager {
       [widthMm / 2, frontHeightMm - 35, depthMm - postSize / 2],
     );
 
-    // Levý spodní rám
     const sideSillGeo = new THREE.BoxGeometry(frameDepth, 40, depthMm - postSize * 2);
     addPart(
       catFrame,
@@ -713,8 +1326,6 @@ export class FusionSceneManager {
       mats.aluminumMat,
       [postSize / 2, 20, depthMm / 2],
     );
-
-    // Pravý spodní rám (přerušen v místě prahu dveří Millennium Plus)
     addPart(
       catFrame,
       'frame_base_sill_right',
@@ -725,7 +1336,6 @@ export class FusionSceneManager {
       [widthMm - postSize / 2, 20, depthMm / 2],
     );
 
-    // H-spojky a statický kompenzační sloupek při větším rozponu (> 5000 mm)
     if (widthMm > 5000) {
       const compPostGeo = new THREE.BoxGeometry(80, frontHeightMm, 110);
       addPart(
@@ -760,7 +1370,6 @@ export class FusionSceneManager {
     const sashProfileWidth = 65;
     const sashDepth = 40;
 
-    // Spodní nerezová kolejnice pro posuvy
     const railGeo = new THREE.BoxGeometry(sliderWidth, 12, 50);
     addPart(
       catHardware,
@@ -785,7 +1394,6 @@ export class FusionSceneManager {
         }
       };
 
-      // Rám křídla - vodorovný horní a dolní
       const hBarGeo = new THREE.BoxGeometry(sashWidth, sashProfileWidth, sashDepth);
       registerSliderMesh(
         addPart(
@@ -813,7 +1421,6 @@ export class FusionSceneManager {
         sashCenterX,
       );
 
-      // Svislé profily křídla
       const vBarGeo = new THREE.BoxGeometry(sashProfileWidth, sliderHeight - sashProfileWidth * 2, sashDepth);
       const vLeftX = sashCenterX - sashWidth / 2 + sashProfileWidth / 2;
       registerSliderMesh(
@@ -843,7 +1450,6 @@ export class FusionSceneManager {
         vRightX,
       );
 
-      // Tandemové pojezdové vozíky
       const rollerGeo = new THREE.CylinderGeometry(14, 14, 28, 16);
       rollerGeo.rotateZ(Math.PI / 2);
       const rLeftX = sashCenterX - sashWidth / 2 + 100;
@@ -873,7 +1479,7 @@ export class FusionSceneManager {
         rRightX,
       );
 
-      // Izolační sklo posuvného křídla
+      // Izolační stěnové sklo posuvného křídla (IZOS wallGlassMat)
       const glassW = sashWidth - sashProfileWidth * 2 + 20;
       const glassH = sliderHeight - sashProfileWidth * 2 + 20;
       const glassGeo = new THREE.BoxGeometry(glassW, glassH, 24);
@@ -881,16 +1487,15 @@ export class FusionSceneManager {
         addPart(
           catGlass,
           `glass_slider_${i + 1}`,
-          `Izolační trojsklo posuvného křídla L${i + 1} (6-16-4-16-4)`,
+          `Stěnové izolační sklo posuvného křídla L${i + 1} (${resolveIzosGlassSpec(params.glassTint, params.glassType, 'wall').shortName})`,
           'glass',
           glassGeo,
-          mats.glassMat,
+          mats.wallGlassMat,
           [sashCenterX, sliderHeight / 2, depthMm - postSize / 2 + zOffset],
         ),
         sashCenterX,
       );
 
-      // EPDM gumy křídla
       const gasketFrameGeo = new THREE.BoxGeometry(glassW + 8, glassH + 8, 28);
       registerSliderMesh(
         addPart(
@@ -907,26 +1512,23 @@ export class FusionSceneManager {
     }
 
     // -------------------------------------------------------------
-    // 3. DVEŘE & VCHOD (MILLENNIUM PLUS - PRAVÁ BOČNÍ STĚNA BEZ MEZER)
+    // 3. DVEŘE & VCHOD (MILLENNIUM PLUS)
     // -------------------------------------------------------------
     const doorWidth = Math.min(1000, Math.max(850, depthMm - postSize * 4));
     const doorHeight = Math.min(2150, frontHeightMm - 120);
     const doorZ = depthMm * 0.52;
     const doorX = widthMm - postSize / 2;
 
-    // Nízký bezbariérový hliníkový práh
-    const thresholdGeo = new THREE.BoxGeometry(70, 18, doorWidth);
     addPart(
       catDoor,
       'door_threshold',
       'Nízký bezbariérový práh (Millennium Plus)',
       'door',
-      thresholdGeo,
+      new THREE.BoxGeometry(70, 18, doorWidth),
       mats.stainlessMat,
       [doorX, 9, doorZ],
     );
 
-    // Zárubně a nadpraží dveří Millennium Plus (tvrdé ukotvení do stěny bez mezer)
     const jambGeo = new THREE.BoxGeometry(72, doorHeight, 65);
     addPart(
       catDoor,
@@ -946,43 +1548,37 @@ export class FusionSceneManager {
       mats.aluminumMat,
       [doorX, doorHeight / 2, doorZ - doorWidth / 2 - 32],
     );
-    const doorHeaderGeo = new THREE.BoxGeometry(72, 65, depthMm - postSize * 2);
     addPart(
       catDoor,
       'door_frame_header',
       'Horizontální příčník nad dveřmi (COR 70 / Millennium)',
       'door',
-      doorHeaderGeo,
+      new THREE.BoxGeometry(72, 65, depthMm - postSize * 2),
       mats.aluminumMat,
       [doorX, doorHeight + 32.5, depthMm / 2],
     );
 
-    // Křídlo vchodových dveří
     const doorFrameW = 80;
-    const doorLeafGeo = new THREE.BoxGeometry(64, doorHeight - 18, doorWidth - 16);
     addPart(
       catDoor,
       'door_leaf',
       'Dveřní křídlo otevíravé dovnitř (Millennium Plus)',
       'door',
-      doorLeafGeo,
+      new THREE.BoxGeometry(64, doorHeight - 18, doorWidth - 16),
       mats.aluminumMat,
       [doorX, (doorHeight - 18) / 2 + 18, doorZ],
     );
 
-    // Dveřní sklo
-    const doorGlassGeo = new THREE.BoxGeometry(24, doorHeight - doorFrameW * 2, doorWidth - doorFrameW * 2);
     addPart(
       catGlass,
       'door_glass',
-      'Bezpečnostní izolační trojsklo vchodových dveří',
+      'Bezpečnostní izolační sklo vchodových dveří',
       'glass',
-      doorGlassGeo,
-      mats.glassMat,
+      new THREE.BoxGeometry(24, doorHeight - doorFrameW * 2, doorWidth - doorFrameW * 2),
+      mats.wallGlassMat,
       [doorX, doorHeight / 2, doorZ],
     );
 
-    // 3-bodový zámek Cortizo 301052 a klika
     const lockHandleGeo = new THREE.CylinderGeometry(12, 12, 140, 16);
     lockHandleGeo.rotateX(Math.PI / 2);
     addPart(
@@ -995,22 +1591,20 @@ export class FusionSceneManager {
       [doorX + 45, 1050, doorZ - doorWidth / 2 + 80],
     );
 
-    // Zátěžové panty Dr. Hahn / WALA
     for (const yHinge of [350, 1100, Math.min(1950, doorHeight - 150)]) {
-      const hingeGeo = new THREE.CylinderGeometry(15, 15, 90, 16);
       addPart(
         catHardware,
         `hw_hinge_hahn_${yHinge}`,
         `Zátěžový dveřní pant Dr. Hahn / WALA (v.${yHinge} mm)`,
         'hardware',
-        hingeGeo,
+        new THREE.CylinderGeometry(15, 15, 90, 16),
         mats.stainlessMat,
         [doorX - 42, yHinge, doorZ + doorWidth / 2 - 40],
       );
     }
 
     // -------------------------------------------------------------
-    // 4. BOČNÍ STĚNY SE ŠIKMÝM NAPOJENÍM POD KROKVE (ŽÁDNÉ MEZERY!)
+    // 4. BOČNÍ STĚNY SE ŠIKMÝM NAPOJENÍM POD KROKVE
     // -------------------------------------------------------------
     const deltaY = ridgeHeightMm - frontHeightMm;
     const roofPitchRad = Math.atan2(deltaY, depthMm);
@@ -1026,7 +1620,6 @@ export class FusionSceneManager {
       shape.closePath();
 
       const extrude = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
-      // Rotate so 2D X->+Z, 2D Y->+Y, extrude depth->X centered around 0
       extrude.rotateY(-Math.PI / 2);
       extrude.translate(thickness / 2, 0, 0);
       return extrude;
@@ -1036,7 +1629,6 @@ export class FusionSceneManager {
     const sideTransomLen = Math.sqrt((depthMm - postSize * 2) ** 2 + (deltaY * ((depthMm - postSize * 2) / depthMm)) ** 2);
     const sideTopMidY = (frontHeightMm + ridgeHeightMm) / 2 - 35;
 
-    // Šikmý horní boční profil levý (těsně pod krajní krokví)
     const sideTopBeamGeo = new THREE.BoxGeometry(frameDepth, 60, sideTransomLen);
     addPart(
       catFrame,
@@ -1048,8 +1640,6 @@ export class FusionSceneManager {
       [leftX, sideTopMidY, depthMm / 2],
       [roofPitchRad, 0, 0],
     );
-
-    // Šikmý horní boční profil pravý (těsně pod krajní krokví)
     addPart(
       catFrame,
       'frame_side_top_right',
@@ -1061,40 +1651,34 @@ export class FusionSceneManager {
       [roofPitchRad, 0, 0],
     );
 
-    // Levé lichoběžníkové pevné izolační trojsklo (přesně kopíruje sklon střechy)
-    const leftGlassGeo = buildTrapezoidGlassGeo(postSize, depthMm - postSize, 40, 24);
     addPart(
       catGlass,
       'glass_fixed_left',
-      'Boční lichoběžníkové trojsklo levé (COR 70)',
+      'Boční lichoběžníkové IZOS sklo levé (COR 70)',
       'glass',
-      leftGlassGeo,
-      mats.glassMat,
+      buildTrapezoidGlassGeo(postSize, depthMm - postSize, 40, 24),
+      mats.wallGlassMat,
       [leftX, 0, 0],
     );
-
-    // Pravý boční světlík nad dveřmi + postranní fixní trojskla (těsné uzavření pravé stěny)
-    const rightUpperGeo = buildTrapezoidGlassGeo(postSize, depthMm - postSize, doorHeight + 65, 24);
     addPart(
       catGlass,
       'glass_fixed_right_upper',
       'Pravý boční šikmý nadsvětlík nad dveřmi (COR 70)',
       'glass',
-      rightUpperGeo,
-      mats.glassMat,
+      buildTrapezoidGlassGeo(postSize, depthMm - postSize, doorHeight + 65, 24),
+      mats.wallGlassMat,
       [doorX, 0, 0],
     );
 
     const rearSideLightDepth = Math.max(80, doorZ - doorWidth / 2 - 64 - postSize);
     if (rearSideLightDepth > 80) {
-      const rearSideGeo = new THREE.BoxGeometry(24, doorHeight - 40, rearSideLightDepth);
       addPart(
         catGlass,
         'glass_fixed_right_rear',
-        'Pravé zadní boční fixní trojsklo vedle dveří',
+        'Pravé zadní boční fixní IZOS sklo vedle dveří',
         'glass',
-        rearSideGeo,
-        mats.glassMat,
+        new THREE.BoxGeometry(24, doorHeight - 40, rearSideLightDepth),
+        mats.wallGlassMat,
         [doorX, (doorHeight + 40) / 2, postSize + rearSideLightDepth / 2],
       );
     }
@@ -1102,62 +1686,54 @@ export class FusionSceneManager {
     const frontSideLightStart = doorZ + doorWidth / 2 + 64;
     const frontSideLightDepth = Math.max(80, depthMm - postSize - frontSideLightStart);
     if (frontSideLightDepth > 80) {
-      const frontSideGeo = new THREE.BoxGeometry(24, doorHeight - 40, frontSideLightDepth);
       addPart(
         catGlass,
         'glass_fixed_right_front',
-        'Pravé přední boční fixní trojsklo vedle dveří',
+        'Pravé přední boční fixní IZOS sklo vedle dveří',
         'glass',
-        frontSideGeo,
-        mats.glassMat,
+        new THREE.BoxGeometry(24, doorHeight - 40, frontSideLightDepth),
+        mats.wallGlassMat,
         [doorX, (doorHeight + 40) / 2, frontSideLightStart + frontSideLightDepth / 2],
       );
     }
 
     // -------------------------------------------------------------
-    // 5. STŘEŠNÍ KONSTRUKCE (POZEDNICE, HŘEBEN, KROKVE, ŽLAB)
+    // 5. STŘEŠNÍ KONSTRUKCE & STŘEŠNÍ ZASKLENÍ IZOS (roofGlassMat)
     // -------------------------------------------------------------
-
-    // Zadní pozednice / hřebenový nosník podél zdi
-    const ridgeBeamGeo = new THREE.BoxGeometry(widthMm, 120, 90);
     addPart(
       catRoof,
       'roof_ridge_beam',
       'Hřebenový nosník a pozednice u zdi (COR Roof)',
       'roof',
-      ridgeBeamGeo,
+      new THREE.BoxGeometry(widthMm, 120, 90),
       mats.aluminumMat,
       [widthMm / 2, ridgeHeightMm - 60, postSize / 2],
     );
 
-    // Přední integrovaný okapový žlab (nosný profil sedící přímo na rámu/sloupcích)
-    const gutterGeo = new THREE.BoxGeometry(widthMm + 80, 130, 120);
     addPart(
       catRoof,
       'roof_gutter',
       'Integrovaný nosný okapový žlab s čely (COR Roof 140)',
       'roof',
-      gutterGeo,
+      new THREE.BoxGeometry(widthMm + 80, 130, 120),
       mats.gutterMat,
       [widthMm / 2, frontHeightMm - 10, depthMm + 15],
     );
 
-    // Svodová roura okapu
-    const downspoutGeo = new THREE.CylinderGeometry(40, 40, frontHeightMm, 24);
     addPart(
       catRoof,
       'roof_downspout',
       'Hliníková svodová roura okapu Ø80 mm',
       'roof',
-      downspoutGeo,
+      new THREE.CylinderGeometry(40, 40, frontHeightMm, 24),
       mats.gutterMat,
       [widthMm + 20, frontHeightMm / 2, depthMm + 20],
     );
 
-    // Střešní krokve (nosníky 50×120 mm s vnitřní výztuhou)
     const rafterGeo = new THREE.BoxGeometry(50, 120, rafterLength);
     const pressurePlateGeo = new THREE.BoxGeometry(50, 15, rafterLength);
     const roofGlassGeo = new THREE.BoxGeometry(widthMm / rafterCount - 54, 28, rafterLength - 60);
+    const roofSpecName = resolveIzosGlassSpec(params.roofGlassTint, params.glassType, 'roof').shortName;
 
     for (let r = 0; r < rafterCount; r++) {
       const rx = (widthMm / (rafterCount - 1)) * r;
@@ -1165,7 +1741,6 @@ export class FusionSceneManager {
       const midY = (frontHeightMm + ridgeHeightMm) / 2;
       const midZ = depthMm / 2;
 
-      // Krokev
       addPart(
         catRoof,
         `roof_rafter_${r + 1}`,
@@ -1177,7 +1752,6 @@ export class FusionSceneManager {
         [roofPitchRad, 0, 0],
       );
 
-      // Přítlačná lišta s nerezovými šrouby po 250 mm
       addPart(
         catRoof,
         `roof_pressure_plate_${r + 1}`,
@@ -1189,7 +1763,6 @@ export class FusionSceneManager {
         [roofPitchRad, 0, 0],
       );
 
-      // Střešní skleněná pole (mezi krokvemi)
       if (r < rafterCount - 1) {
         const nextRx = (widthMm / (rafterCount - 1)) * (r + 1);
         const glassCenterX = (clampedRx + nextRx) / 2;
@@ -1197,22 +1770,20 @@ export class FusionSceneManager {
         addPart(
           catGlass,
           `glass_roof_bay_${r + 1}`,
-          `Bezpečnostní lepené střešní trojsklo ESG/VSG pole #${r + 1}`,
+          `Střešní bezpečnostní sklo ${roofSpecName} pole #${r + 1}`,
           'glass',
           roofGlassGeo,
-          mats.glassMat,
+          mats.roofGlassMat,
           [glassCenterX, midY + 46, midZ],
           [roofPitchRad, 0, 0],
         );
 
-        // Butylová a EPDM páska pod střešní skla
-        const tapeGeo = new THREE.BoxGeometry(widthMm / rafterCount - 50, 4, rafterLength - 50);
         addPart(
           catGasket,
           `gasket_roof_tape_${r + 1}`,
           `Butylová a EPDM střešní těsnící páska pole #${r + 1}`,
           'gasket',
-          tapeGeo,
+          new THREE.BoxGeometry(widthMm / rafterCount - 50, 4, rafterLength - 50),
           mats.epdmMat,
           [glassCenterX, midY + 30, midZ],
           [roofPitchRad, 0, 0],
@@ -1220,7 +1791,6 @@ export class FusionSceneManager {
       }
     }
 
-    // Střešní větrací okno s nůžkami Hautau FL 190 (v poli #2) + kinematika vyklápění
     if (rafterCount >= 3) {
       const ventX = (widthMm / (rafterCount - 1)) * 1.5;
       const ventGeo = new THREE.BoxGeometry(widthMm / rafterCount - 65, 35, 900);
@@ -1244,28 +1814,28 @@ export class FusionSceneManager {
       };
     }
 
-    // Motorizované screenové rolety ZIP na přední a levé fasádě
     const screenMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#272e3a'),
+      color: new THREE.Color('#475569'),
       roughness: 0.88,
       metalness: 0.05,
       transparent: true,
       opacity: 0.78,
       side: THREE.DoubleSide,
     });
-    const screenCassetteGeo = new THREE.BoxGeometry(widthMm - postSize * 2, 95, 85);
     addPart(
       catHardware,
       'hw_zip_screen_cassette_front',
       'Motorizovaný ZIP box přední screenové rolety (Somfy io)',
       'hardware',
-      screenCassetteGeo,
+      new THREE.BoxGeometry(widthMm - postSize * 2, 95, 85),
       mats.aluminumMat,
       [widthMm / 2, frontHeightMm - 55, depthMm + 45],
     );
     const screenMaxH = Math.max(400, frontHeightMm - 105);
-    const screenFabricGeo = new THREE.BoxGeometry(widthMm - postSize * 2 - 20, screenMaxH, 6);
-    const frontScreenMesh = new THREE.Mesh(screenFabricGeo, screenMat);
+    const frontScreenMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(widthMm - postSize * 2 - 20, screenMaxH, 6),
+      screenMat,
+    );
     const frontScreenTopY = frontHeightMm - 100;
     const initScreenScale = Math.max(0.02, this.screenCurrentRatio);
     frontScreenMesh.position.set(widthMm / 2, frontScreenTopY - (screenMaxH * initScreenScale) / 2, depthMm + 48);
@@ -1277,7 +1847,6 @@ export class FusionSceneManager {
     this.originalMaterials.set('hw_zip_screen_fabric_front', screenMat);
     this.screenBlindPanels.push({ mesh: frontScreenMesh, maxDropH: screenMaxH, topY: frontScreenTopY });
 
-    // Teplé LED pásky zapuštěné do krokev COR Roof (2700K-3000K)
     const ledGeo = new THREE.BoxGeometry(16, 10, rafterLength - 140);
     for (let r = 0; r < rafterCount; r++) {
       const rx = Math.max(25, Math.min(widthMm - 25, (widthMm / (rafterCount - 1)) * r));
@@ -1300,7 +1869,6 @@ export class FusionSceneManager {
       this.originalMaterials.set(`hw_rafter_led_${r + 1}`, ledMat);
     }
 
-    // Dvě měkká interiérová bodová světla pro LED efekt bez zátěže shadow mapy
     for (const frac of [0.3, 0.7]) {
       const pLight = new THREE.PointLight('#fde68a', this.ledCurrentIntensity * 1.8, Math.max(widthMm, depthMm) * 1.6, 1.2);
       pLight.position.set(widthMm * frac, (frontHeightMm + ridgeHeightMm) / 2 - 180, depthMm * 0.5);
@@ -1310,30 +1878,27 @@ export class FusionSceneManager {
     }
 
     // -------------------------------------------------------------
-    // 6. SPOJOVNÍKY & PŘÍSLUŠENSTVÍ (KOTVENÍ, ROHOVNÍKY, ODVODNĚNÍ)
+    // 6. SPOJOVNÍKY & PŘÍSLUŠENSTVÍ
     // -------------------------------------------------------------
     for (let c = 0; c < 4; c++) {
-      const cleatGeo = new THREE.BoxGeometry(36, 36, 36);
       addPart(
         catHardware,
         `hw_corner_cleat_${c + 1}`,
         `Lisovací rohovník COR 70 komory #${c + 1}`,
         'hardware',
-        cleatGeo,
+        new THREE.BoxGeometry(36, 36, 36),
         mats.stainlessMat,
         [c % 2 === 0 ? 40 : widthMm - 40, c < 2 ? 60 : frontHeightMm - 60, depthMm - 40],
       );
     }
 
-    // Odvodňovací CNC drážky a plastové krytky
     for (let d = 0; d < 4; d++) {
-      const drainCapGeo = new THREE.BoxGeometry(35, 12, 10);
       addPart(
         catHardware,
         `hw_drain_cap_${d + 1}`,
         `Plastová krytka odvodňovací drážky #${d + 1}`,
         'hardware',
-        drainCapGeo,
+        new THREE.BoxGeometry(35, 12, 10),
         mats.aluminumMat,
         [widthMm * 0.2 + d * (widthMm * 0.2), 35, depthMm - 10],
       );
@@ -1350,14 +1915,12 @@ export class FusionSceneManager {
       const wingRafterLen = Math.sqrt(wingD * wingD + (ridgeHeightMm - wingEaveH) ** 2);
       const wingPitch = Math.atan2(ridgeHeightMm - wingEaveH, wingD);
 
-      // Rohové sloupky L-křídla
-      const wingFrontPostGeo = new THREE.BoxGeometry(postSize, wingEaveH, postSize);
       addPart(
         catFrame,
         'frame_post_wing_front_right',
         'L-křídlo přední pravý rohový sloupek (COR 70)',
         'frame',
-        wingFrontPostGeo,
+        new THREE.BoxGeometry(postSize, wingEaveH, postSize),
         mats.aluminumMat,
         [widthMm + wingW - postSize / 2, wingEaveH / 2, wingD - postSize / 2],
       );
@@ -1370,8 +1933,6 @@ export class FusionSceneManager {
         mats.aluminumMat,
         [widthMm + wingW - postSize / 2, ridgeHeightMm / 2, postSize / 2],
       );
-
-      // Sokl, nadpraží a fixní zasklení přední stěny L-křídla
       addPart(
         catFrame,
         'frame_base_sill_wing_front',
@@ -1393,14 +1954,12 @@ export class FusionSceneManager {
       addPart(
         catGlass,
         'glass_wing_front_fixed',
-        'L-křídlo přední fixní izolační trojsklo',
+        'L-křídlo přední fixní IZOS sklo',
         'glass',
         new THREE.BoxGeometry(Math.max(200, wingW - postSize * 2), wingEaveH - 110, 24),
-        mats.glassMat,
+        mats.wallGlassMat,
         [widthMm + wingW / 2, wingEaveH / 2, wingD - postSize / 2],
       );
-
-      // Boční uzavření pravého čela L-křídla + krokve L-křídla
       addPart(
         catFrame,
         'frame_base_sill_wing_side',
@@ -1410,18 +1969,15 @@ export class FusionSceneManager {
         mats.aluminumMat,
         [widthMm + wingW - postSize / 2, 20, wingD / 2],
       );
-      const wingSideGlass = buildTrapezoidGlassGeo(postSize, wingD - postSize, 40, 24);
       addPart(
         catGlass,
         'glass_wing_side_right',
-        'L-křídlo boční lichoběžníkové trojsklo',
+        'L-křídlo boční lichoběžníkové IZOS sklo',
         'glass',
-        wingSideGlass,
-        mats.glassMat,
+        buildTrapezoidGlassGeo(postSize, wingD - postSize, 40, 24),
+        mats.wallGlassMat,
         [widthMm + wingW - postSize / 2, 0, 0],
       );
-
-      // Pozednice a okap L-křídla
       addPart(
         catRoof,
         'roof_ridge_wing',
@@ -1441,7 +1997,6 @@ export class FusionSceneManager {
         [widthMm + wingW / 2, wingEaveH - 10, wingD + 10],
       );
 
-      // Úžlabní / přechodová diagonální krokev + krokve L-křídla
       const wingRafterCount = Math.max(2, Math.round((wingW / widthMm) * rafterCount) + 1);
       const wingRafterGeo = new THREE.BoxGeometry(50, 120, wingRafterLen);
       const wingGlassGeo = new THREE.BoxGeometry(Math.max(150, wingW / wingRafterCount - 54), 28, wingRafterLen - 60);
@@ -1462,10 +2017,10 @@ export class FusionSceneManager {
           addPart(
             catGlass,
             `glass_roof_wing_${wr + 1}`,
-            `L-křídlo střešní trojsklo pole #${wr + 1}`,
+            `L-křídlo střešní ${roofSpecName} pole #${wr + 1}`,
             'glass',
             wingGlassGeo,
-            mats.glassMat,
+            mats.roofGlassMat,
             [(wx + nextWx) / 2, wingMidY + 46, wingD / 2],
             [wingPitch, 0, 0],
           );
@@ -1481,7 +2036,6 @@ export class FusionSceneManager {
       const chamferRearH = frontHeightMm + (cd / depthMm) * deltaY;
       const chamferMidH = (frontHeightMm + chamferRearH) / 2;
 
-      // Dva zkosené nárožní sloupky (přední přechod + pravý boční přechod)
       addPart(
         catFrame,
         'frame_post_chamfer_front',
@@ -1502,7 +2056,6 @@ export class FusionSceneManager {
         [widthMm - postSize / 2, chamferRearH / 2, depthMm - cd],
         [0, chamferYaw / 2, 0],
       );
-      // Diagonální sokl, nadpraží a stěnové sklo zkosení
       addPart(
         catFrame,
         'frame_sill_chamfer',
@@ -1526,15 +2079,13 @@ export class FusionSceneManager {
       addPart(
         catGlass,
         'glass_chamfer_corner',
-        'Zkosené rohové izolační trojsklo VSG',
+        'Zkosené rohové izolační IZOS sklo',
         'glass',
         new THREE.BoxGeometry(Math.max(150, chamferLen - 60), chamferMidH - 110, 24),
-        mats.glassMat,
+        mats.wallGlassMat,
         [midChamferX, chamferMidH / 2, midChamferZ],
         [0, chamferYaw, 0],
       );
-      // Nárožní diagonální krokev střechy nad zkosením
-      const hipLen = Math.sqrt(cw * cw + cd * cd + (chamferRearH - frontHeightMm) ** 2);
       addPart(
         catRoof,
         'roof_hip_chamfer_rafter',
@@ -1545,10 +2096,9 @@ export class FusionSceneManager {
         [midChamferX + 10, chamferMidH + 10, midChamferZ + 10],
         [roofPitchRad * 0.65, chamferYaw, 0],
       );
-      void hipLen;
     }
 
-    // Rebuild architectural house facade & paved terrace context
+    // Rebuild colorful architectural house facade, natural terrace & lawn context
     this.rebuildHouseContext(params);
 
     // Re-apply display style, inspection maps & section plane
@@ -1560,105 +2110,323 @@ export class FusionSceneManager {
 
     // Update Dimensions overlay
     this.updateDimensionLines();
+
+    // Non-destructively replay active parametric CSG features (Extrude/Revolve Join/Cut)
+    this.onAfterRebuildCallback?.();
   }
 
   private rebuildHouseContext(params: WinterGardenParams): void {
-    while (this.houseContextGroup.children.length > 0) {
-      const child = this.houseContextGroup.children[0]!;
+    // Cleanly dispose previous house meshes and remove any CSS2DObject labels
+    const toDispose: THREE.Object3D[] = [...this.houseContextGroup.children];
+    const preserveTextures = this.getPreservedTextures();
+    for (const child of toDispose) {
       this.houseContextGroup.remove(child);
-      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
-        child.geometry.dispose();
-      }
+      child.traverse((node) => {
+        if (node instanceof CSS2DObject && node.element.parentElement) {
+          node.element.parentElement.removeChild(node.element);
+        }
+      });
+      disposeObject3D(child, { preserveTextures });
     }
 
     this.houseContextGroup.visible = Boolean(params.houseContext);
     if (!params.houseContext) return;
 
+    const theme = resolveViewportThemeSpec(params.viewportTheme ?? this.activeViewportTheme);
     const { widthMm, depthMm, ridgeHeightMm } = params;
-    const totalW = widthMm + ((params.footprintShape === 'l-shape' ? params.wingWidthMm ?? 2200 : 0));
+    const totalW = widthMm + (params.footprintShape === 'l-shape' ? params.wingWidthMm ?? 2200 : 0);
+    const eticsMm = Math.max(0, Math.min(250, params.eticsThicknessMm ?? 160));
+    const showJoint = params.showJointDetail !== false;
+    const houseEaveH = Math.max(ridgeHeightMm + 180, params.houseEaveHeightMm ?? ridgeHeightMm + 580);
+    const clearanceMm = Math.round(houseEaveH - ridgeHeightMm);
 
+    const stuccoBump = this.createStuccoBumpTexture();
     const plasterMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#3b404c'),
+      color: new THREE.Color('#f4f1ea'),
+      bumpMap: stuccoBump,
+      bumpScale: 0.45,
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    const masonryCoreMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#c86d51'),
       roughness: 0.9,
-      metalness: 0.04,
+      metalness: 0.02,
+    });
+    const eticsMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#f2e8a6'),
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+    const interiorSlabMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#9aa3ad'),
+      roughness: 0.82,
+      metalness: 0.06,
     });
     const plinthMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#272b34'),
-      roughness: 0.85,
-      metalness: 0.1,
-    });
-    const terraceTileMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#2b303b'),
-      roughness: 0.78,
+      color: new THREE.Color(theme.facadePlinthHex),
+      roughness: 0.84,
       metalness: 0.08,
+    });
+    const terraceTex = this.createTerracePlankTexture(theme.terraceWoodHex || '#c9b396');
+    const terraceTileMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      map: terraceTex,
+      roughness: 0.72,
+      metalness: 0.05,
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
-    const roofTileMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#1f232b'),
-      roughness: 0.72,
-      metalness: 0.15,
+    const lawnTex = this.createGardenLawnTexture(theme.lawnHex);
+    const lawnMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      map: lawnTex,
+      roughness: 0.94,
+      metalness: 0.0,
     });
-    const interiorGlowMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#1e293b'),
-      emissive: new THREE.Color('#334155'),
-      emissiveIntensity: 0.35,
-      roughness: 0.4,
-      metalness: 0.2,
+    const roofTileMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#343942'),
+      roughness: 0.62,
+      metalness: 0.22,
+    });
+    const soffitWoodMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#b5835a'),
+      roughness: 0.74,
+      metalness: 0.04,
+    });
+    const gutterMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#272c35'),
+      roughness: 0.35,
+      metalness: 0.72,
+    });
+    const interiorGlowMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#9ad1f5'),
+      emissive: new THREE.Color('#f59e0b'),
+      emissiveIntensity: this.activeViewportTheme === 'dark-slate' ? 0.52 : 0.16,
+      roughness: 0.12,
+      metalness: 0.25,
+      reflectivity: 0.9,
+      clearcoat: 0.8,
+    });
+    const windowFrameMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#374151'),
+      roughness: 0.45,
+      metalness: 0.35,
     });
 
     const houseWidth = totalW + 3200;
     const houseCenterX = totalW / 2;
-    const wallHeight = ridgeHeightMm + 1650;
-    const wallThickness = 360;
+    const wallHeight = Math.max(houseEaveH + 650, ridgeHeightMm + 1650);
+    const masonryThick = 300;
+    const plasterThick = 24;
 
-    // 1. Hlavní omítnutá stěna rodinného domu za hřebenovou pozednicí (z <= 0)
-    const wallMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(houseWidth, wallHeight, wallThickness),
+    const tagHouseMesh = (m: THREE.Mesh, label: string) => {
+      m.userData = { id: label, name: label, category: 'house-wall' };
+      this.houseContextGroup.add(m);
+    };
+
+    // 1. Vícevrstvá obvodová stěna domu s řezovou hranou (zdivo -> ETICS izolace -> štuková omítka)
+    const coreMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(houseWidth, wallHeight, masonryThick),
+      masonryCoreMat,
+    );
+    coreMesh.position.set(houseCenterX, wallHeight / 2, -(eticsMm + plasterThick + masonryThick / 2));
+    coreMesh.receiveShadow = true;
+    coreMesh.castShadow = true;
+    tagHouseMesh(coreMesh, 'house_masonry_core');
+
+    if (eticsMm > 0) {
+      const eticsMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(houseWidth + 4, wallHeight, eticsMm),
+        eticsMat,
+      );
+      eticsMesh.position.set(houseCenterX, wallHeight / 2, -(plasterThick + eticsMm / 2));
+      eticsMesh.receiveShadow = true;
+      tagHouseMesh(eticsMesh, 'house_etics_insulation');
+    }
+
+    const plasterMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(houseWidth, wallHeight, plasterThick),
       plasterMat,
     );
-    wallMesh.position.set(houseCenterX, wallHeight / 2, -wallThickness / 2);
-    wallMesh.receiveShadow = true;
-    wallMesh.castShadow = true;
-    this.houseContextGroup.add(wallMesh);
+    plasterMesh.position.set(houseCenterX, wallHeight / 2, -plasterThick / 2);
+    plasterMesh.receiveShadow = true;
+    plasterMesh.castShadow = true;
+    tagHouseMesh(plasterMesh, 'house_facade_plaster');
 
-    // 2. Spodní kamenný sokl fasády
+    // Vnitřní železobetonová podlahová deska domu za stěnou
+    const intSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(houseWidth, 220, 1400),
+      interiorSlabMat,
+    );
+    intSlab.position.set(houseCenterX, -110, -(eticsMm + plasterThick + masonryThick + 680));
+    intSlab.receiveShadow = true;
+    tagHouseMesh(intSlab, 'house_interior_slab');
+
+    // 2. Přírodní kamenný sokl fasády
+    const totalWallThick = masonryThick + eticsMm + plasterThick;
     const plinthMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(houseWidth + 40, 320, wallThickness + 30),
+      new THREE.BoxGeometry(houseWidth + 40, 320, totalWallThick + 26),
       plinthMat,
     );
-    plinthMesh.position.set(houseCenterX, 160, -wallThickness / 2);
+    plinthMesh.position.set(houseCenterX, 160, -totalWallThick / 2 + 6);
     plinthMesh.receiveShadow = true;
-    this.houseContextGroup.add(plinthMesh);
+    tagHouseMesh(plinthMesh, 'house_plinth');
 
-    // 3. Střešní přesah domu a podbití nad pozednicí
-    const eaveDepth = 680;
-    const eaveMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(houseWidth + 300, 180, eaveDepth),
+    // 3. Šikmý přesah střechy domu s dřevěným podbitím, antracitovou krytinou a okapem
+    const overhangDepth = 960;
+    const soffitMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(houseWidth + 360, 48, overhangDepth),
+      soffitWoodMat,
+    );
+    soffitMesh.position.set(houseCenterX, houseEaveH, overhangDepth / 2 - 260);
+    soffitMesh.castShadow = true;
+    soffitMesh.receiveShadow = true;
+    tagHouseMesh(soffitMesh, 'house_roof_soffit');
+
+    const tileSlope = new THREE.Mesh(
+      new THREE.BoxGeometry(houseWidth + 420, 130, overhangDepth + 460),
       roofTileMat,
     );
-    eaveMesh.position.set(houseCenterX, wallHeight + 40, -wallThickness / 2 + 180);
-    eaveMesh.rotation.x = 0.22;
-    eaveMesh.castShadow = true;
-    this.houseContextGroup.add(eaveMesh);
+    tileSlope.position.set(houseCenterX, houseEaveH + 215, overhangDepth / 2 - 440);
+    tileSlope.rotation.x = 0.28;
+    tileSlope.castShadow = true;
+    tagHouseMesh(tileSlope, 'house_roof_tiles');
 
-    // 4. Francouzské HS dveře do obývacího pokoje v zadní zdi + okno v patře
+    const houseGutter = new THREE.Mesh(
+      new THREE.CylinderGeometry(72, 72, houseWidth + 420, 16),
+      gutterMat,
+    );
+    houseGutter.rotation.z = Math.PI / 2;
+    houseGutter.position.set(houseCenterX, houseEaveH + 20, overhangDepth - 245);
+    tagHouseMesh(houseGutter, 'house_roof_gutter');
+
+    // Plovoucí CSS2D štítek převýšení pozednice → podbití střechy domu
+    const clearanceEl = document.createElement('div');
+    clearanceEl.className =
+      'pointer-events-none rounded border border-[#0098ff]/70 bg-[#111827]/92 px-2 py-0.5 font-mono text-[10px] font-bold text-[#e2e8f0] shadow-md whitespace-nowrap';
+    clearanceEl.textContent = `Převýšení pozednice → podbití střechy domu: ${clearanceMm} mm`;
+    const clearanceLabel = new CSS2DObject(clearanceEl);
+    clearanceLabel.position.set(totalW + 220, ridgeHeightMm + clearanceMm / 2, 180);
+    this.houseContextGroup.add(clearanceLabel);
+
+    // 4. Detail připojovací spáry ČSN 74 6077 (tříúrovňové těsnění pozednice & prahu)
+    if (showJoint) {
+      const purenitMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#d99b26'),
+        roughness: 0.65,
+        metalness: 0.05,
+      });
+      const epdmTapeMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#22262e'),
+        roughness: 0.92,
+        metalness: 0.0,
+      });
+      const midFoamMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#ffe066'),
+        roughness: 0.95,
+        metalness: 0.0,
+      });
+      const vaporFoilMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#e63946'),
+        roughness: 0.45,
+        metalness: 0.1,
+      });
+      const flashingBlueMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#4a90e2'),
+        roughness: 0.3,
+        metalness: 0.65,
+      });
+
+      const jointLen = widthMm + 80;
+      const jointZ = 8;
+
+      // Vnější komprimační EPDM páska + hliníková okapnice + silikonový tmel
+      const outerEpdm = new THREE.Mesh(
+        new THREE.BoxGeometry(jointLen, 26, 22),
+        epdmTapeMat,
+      );
+      outerEpdm.position.set(widthMm / 2, ridgeHeightMm + 16, jointZ + 22);
+      tagHouseMesh(outerEpdm, 'joint_csn746077_epdm_tape');
+
+      const flashing = new THREE.Mesh(
+        new THREE.BoxGeometry(jointLen + 40, 14, 115),
+        flashingBlueMat,
+      );
+      flashing.position.set(widthMm / 2, ridgeHeightMm + 48, jointZ + 52);
+      flashing.rotation.x = 0.22;
+      tagHouseMesh(flashing, 'joint_csn746077_flashing_silicone');
+
+      // Střední tepelněizolační výplň (PU / minerální)
+      const midInsul = new THREE.Mesh(
+        new THREE.BoxGeometry(jointLen, 34, 42),
+        midFoamMat,
+      );
+      midInsul.position.set(widthMm / 2, ridgeHeightMm - 6, jointZ - 4);
+      tagHouseMesh(midInsul, 'joint_csn746077_middle_insulation');
+
+      // Vnitřní parotěsná fólie
+      const vaporFoil = new THREE.Mesh(
+        new THREE.BoxGeometry(jointLen, 16, 28),
+        vaporFoilMat,
+      );
+      vaporFoil.position.set(widthMm / 2, ridgeHeightMm - 42, jointZ - 2);
+      tagHouseMesh(vaporFoil, 'joint_csn746077_vapor_foil');
+
+      // Purenit / PA6.6 termické distanční hranoly pod pozednicí i pod prahem
+      const purenitCount = Math.max(4, Math.floor(widthMm / 950));
+      for (let i = 0; i <= purenitCount; i++) {
+        const px = 120 + ((widthMm - 240) / purenitCount) * i;
+        const topBlock = new THREE.Mesh(
+          new THREE.BoxGeometry(110, 46, Math.max(60, eticsMm * 0.6)),
+          purenitMat,
+        );
+        topBlock.position.set(px, ridgeHeightMm - 8, -Math.max(24, eticsMm * 0.25));
+        tagHouseMesh(topBlock, `joint_csn746077_purenit_top_${i}`);
+
+        const sillBlock = new THREE.Mesh(
+          new THREE.BoxGeometry(140, 32, 85),
+          purenitMat,
+        );
+        sillBlock.position.set(px, -12, depthMm - 40);
+        tagHouseMesh(sillBlock, `joint_csn746077_purenit_sill_${i}`);
+      }
+    }
+
+    // 5. Francouzské HS dveře do obývacího pokoje + horní okno
+    const patioW = Math.min(2600, widthMm * 0.52);
+    const patioFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(patioW + 90, 2210, 30),
+      windowFrameMat,
+    );
+    patioFrame.position.set(widthMm / 2, 1105, -8);
+    tagHouseMesh(patioFrame, 'house_patio_frame');
+
     const patioOpening = new THREE.Mesh(
-      new THREE.BoxGeometry(Math.min(2600, widthMm * 0.52), 2150, 40),
+      new THREE.BoxGeometry(patioW, 2130, 36),
       interiorGlowMat,
     );
-    patioOpening.position.set(widthMm / 2, 1085, -10);
-    this.houseContextGroup.add(patioOpening);
+    patioOpening.position.set(widthMm / 2, 1085, -2);
+    tagHouseMesh(patioOpening, 'house_patio_glass');
 
-    const upperWindow = new THREE.Mesh(
-      new THREE.BoxGeometry(1600, 950, 40),
-      interiorGlowMat,
-    );
-    upperWindow.position.set(widthMm / 2, ridgeHeightMm + 820, -10);
-    this.houseContextGroup.add(upperWindow);
+    if (houseEaveH > ridgeHeightMm + 480) {
+      const upperWindowFrame = new THREE.Mesh(
+        new THREE.BoxGeometry(1680, 920, 30),
+        windowFrameMat,
+      );
+      upperWindowFrame.position.set(widthMm / 2, ridgeHeightMm + 640, -8);
+      tagHouseMesh(upperWindowFrame, 'house_upper_window_frame');
 
-    // 5. Kamenná dlažba terasy pod zimní zahradou (odsazená min 3mm pod Y=0)
+      const upperWindow = new THREE.Mesh(
+        new THREE.BoxGeometry(1600, 840, 36),
+        interiorGlowMat,
+      );
+      upperWindow.position.set(widthMm / 2, ridgeHeightMm + 640, -2);
+      tagHouseMesh(upperWindow, 'house_upper_window');
+    }
+
+    // 6. Venkovní kamenná / dřevěná terasa pod zimní zahradou
     const terraceW = totalW + 2400;
     const terraceD = depthMm + 1800;
     const terraceSlab = new THREE.Mesh(
@@ -1667,7 +2435,102 @@ export class FusionSceneManager {
     );
     terraceSlab.position.set(totalW / 2, -44, terraceD / 2 - 200);
     terraceSlab.receiveShadow = true;
-    this.houseContextGroup.add(terraceSlab);
+    tagHouseMesh(terraceSlab, 'house_terrace');
+
+    // 7. Okolní zahradní trávník kolem terasy
+    const lawnDisc = new THREE.Mesh(new THREE.CircleGeometry(15000, 64), lawnMat);
+    lawnDisc.rotation.x = -Math.PI / 2;
+    lawnDisc.position.set(totalW / 2, -68, depthMm / 2);
+    lawnDisc.receiveShadow = true;
+    this.houseContextGroup.add(lawnDisc);
+  }
+
+  public raycastContextTarget(
+    clientX: number,
+    clientY: number,
+  ): {
+    readonly targetType:
+      | 'izo-glass-wall'
+      | 'izo-glass-roof'
+      | 'cortizo-profile'
+      | 'house-wall'
+      | 'empty-space';
+    readonly partId: string | null;
+  } {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { targetType: 'empty-space', partId: null };
+    }
+    this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.mouse, this.activeCamera);
+
+    const targets: THREE.Object3D[] = [this.rootModelGroup];
+    if (this.houseContextGroup.visible) {
+      targets.push(this.houseContextGroup);
+    }
+    const hits = this.raycaster.intersectObjects(targets, true);
+    for (const hit of hits) {
+      const obj = hit.object;
+      if (!(obj instanceof THREE.Mesh) || !obj.visible) continue;
+      const category = String(obj.userData?.category ?? '');
+      const id = typeof obj.userData?.id === 'string' ? obj.userData.id : null;
+      if (category === 'glass' || (id && id.startsWith('glass_'))) {
+        const isRoof = Boolean(id && id.includes('roof'));
+        return {
+          targetType: isRoof ? 'izo-glass-roof' : 'izo-glass-wall',
+          partId: id,
+        };
+      }
+      if (
+        category === 'frame' ||
+        category === 'roof' ||
+        category === 'sash' ||
+        category === 'door' ||
+        category === 'hardware' ||
+        category === 'gasket'
+      ) {
+        return { targetType: 'cortizo-profile', partId: id };
+      }
+      if (category === 'house-wall' || (id && (id.startsWith('house_') || id.startsWith('joint_')))) {
+        return { targetType: 'house-wall', partId: id };
+      }
+    }
+    return { targetType: 'empty-space', partId: null };
+  }
+
+  public isolateTarget(target: string): void {
+    const isCategory = target.startsWith('category:');
+    const catKey = isCategory ? target.slice('category:'.length) : null;
+
+    this.meshObjects.forEach((mesh, id) => {
+      if (isCategory) {
+        mesh.visible = mesh.userData?.category === catKey;
+      } else {
+        mesh.visible = id === target;
+      }
+    });
+    this.requestRender(3);
+  }
+
+  public unisolateAll(): void {
+    this.meshObjects.forEach((mesh) => {
+      mesh.visible = true;
+    });
+    this.requestRender(3);
+  }
+
+  public captureViewportDataUrl(): string | null {
+    try {
+      this.renderer.render(this.scene, this.activeCamera);
+      return this.renderer.domElement.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
+  public getExportableModelGroup(): THREE.Group {
+    return this.rootModelGroup;
   }
 
   public setInteractiveKinematics(kin: {
@@ -1715,7 +2578,6 @@ export class FusionSceneManager {
     const shape = this.currentParams.footprintShape ?? 'rectangle';
     const dimMat = new THREE.LineBasicMaterial({ color: '#0098ff', linewidth: 2 });
 
-    // Helper for 3D dimension line
     const createDim = (p1: [number, number, number], p2: [number, number, number]) => {
       const geo = new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(...p1),
@@ -1744,18 +2606,13 @@ export class FusionSceneManager {
       this.dimensionHandles.push(mesh);
     };
 
-    // Width dimension (Přední šířka)
     createDim([0, -50, depthMm + 180], [widthMm, -50, depthMm + 180]);
     addHandle('widthMm', 'Šířka (W)', [widthMm + 60, frontHeightMm * 0.45, depthMm]);
 
-    // Depth dimension (Hloubka)
     createDim([-180, -50, 0], [-180, -50, depthMm]);
     addHandle('depthMm', 'Hloubka (D)', [widthMm * 0.5, 130, depthMm + 180]);
 
-    // Front Height (Přední výška)
     createDim([widthMm + 200, 0, depthMm], [widthMm + 200, frontHeightMm, depthMm]);
-
-    // Ridge Height (Zadní výška hřebene)
     createDim([-200, 0, 0], [-200, ridgeHeightMm, 0]);
     addHandle('ridgeHeightMm', 'Výška hřebene (H2)', [widthMm * 0.5, ridgeHeightMm + 110, 60]);
 
@@ -1782,11 +2639,17 @@ export class FusionSceneManager {
 
     for (const line of this.edgeObjects) {
       line.visible = showEdges;
-      const lMat = line.material as THREE.LineBasicMaterial;
-      if (lMat) {
-        lMat.depthTest = !hiddenXray;
-        lMat.opacity = hiddenXray ? 0.55 : 0.72;
-        lMat.transparent = true;
+      if (line instanceof LineSegments2) {
+        line.material.depthTest = !hiddenXray;
+        line.material.opacity = hiddenXray ? 0.55 : 0.72;
+        line.material.transparent = true;
+      } else {
+        const lMat = line.material as THREE.LineBasicMaterial;
+        if (lMat) {
+          lMat.depthTest = !hiddenXray;
+          lMat.opacity = hiddenXray ? 0.55 : 0.72;
+          lMat.transparent = true;
+        }
       }
     }
 
@@ -1812,7 +2675,7 @@ export class FusionSceneManager {
         mesh.material = orig;
       }
 
-      if (mesh.material instanceof THREE.Material) {
+      if (mesh.material instanceof THREE.Material && 'wireframe' in mesh.material) {
         (mesh.material as THREE.MeshStandardMaterial).wireframe = wireframe;
       }
     }
@@ -1828,9 +2691,6 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Sets visibility of individual part
-   */
   public setPartVisibility(partId: string, visible: boolean): void {
     const mesh = this.meshObjects.get(partId);
     if (mesh) {
@@ -1838,39 +2698,22 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Toggle ground grid & axes visibility
-   */
   public setGridVisible(visible: boolean): void {
     if (this.groundGrid) {
       this.groundGrid.visible = visible;
     }
   }
 
-  /**
-   * Progressive timeline reveal by engineering phase (1..10)
-   */
   public setTimelineStep(step: number): void {
-    const showFrame = step >= 2;
-    const showRoof = step >= 3;
-    const showSash = step >= 5;
-    const showDoor = step >= 6;
-    const showHw = step >= 7;
-    const showGasket = step >= 9;
-    const showGlass = step >= 10;
-
-    this.setCategoryVisibility('frame', showFrame);
-    this.setCategoryVisibility('roof', showRoof);
-    this.setCategoryVisibility('sash', showSash);
-    this.setCategoryVisibility('door', showDoor);
-    this.setCategoryVisibility('hardware', showHw);
-    this.setCategoryVisibility('gasket', showGasket);
-    this.setCategoryVisibility('glass', showGlass);
+    this.setCategoryVisibility('frame', step >= 2);
+    this.setCategoryVisibility('roof', step >= 3);
+    this.setCategoryVisibility('sash', step >= 5);
+    this.setCategoryVisibility('door', step >= 6);
+    this.setCategoryVisibility('hardware', step >= 7);
+    this.setCategoryVisibility('gasket', step >= 9);
+    this.setCategoryVisibility('glass', step >= 10);
   }
 
-  /**
-   * Sets visibility of entire category group
-   */
   public setCategoryVisibility(category: string, visible: boolean): void {
     const group = this.categoryGroups.get(category);
     if (group) {
@@ -1878,9 +2721,6 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Highlight a selected part in 3D
-   */
   public highlightPart(partId: string | null): void {
     if (this.selectedPartId && this.selectedPartId !== partId) {
       const prevMesh = this.meshObjects.get(this.selectedPartId);
@@ -1900,41 +2740,100 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Autodesk Fusion Animation Workspace: Smooth Auto Explode factor (0..1)
-   */
   public setExplodeFactor(ratio: number): void {
     this.explodeTargetRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+    this.requestRender(6);
   }
 
-  /**
-   * Autodesk Fusion Render Workspace: Switch studio HDRI lighting & background preset
-   */
-  public setRenderEnvironmentPreset(preset: 'studio' | 'daylight' | 'night'): void {
+  public requestRender(extraFrames = 2): void {
+    this.performanceGuard.requestRender(extraFrames);
+  }
+
+  public onPerformanceTelemetry(cb: (telemetry: PerformanceTelemetry) => void): () => void {
+    return this.performanceGuard.onTelemetry(cb);
+  }
+
+  public onContextLostChange(cb: (lost: boolean) => void): () => void {
+    this.onContextLossCallbacks.push(cb);
+    return () => {
+      this.onContextLossCallbacks = this.onContextLossCallbacks.filter((c) => c !== cb);
+    };
+  }
+
+  public setTransformGizmoMode(mode: TransformGizmoMode): TransformGizmoMode {
+    this.transformGizmoMode = mode;
+    const helper = this.transformControls.getHelper();
+    if (mode === 'off') {
+      this.transformControls.detach();
+      helper.visible = false;
+      this.requestRender(2);
+      return 'off';
+    }
+
+    const targetMesh = this.getTargetMeshForCsg(this.selectedPartId);
+    if (!targetMesh) {
+      this.transformControls.detach();
+      helper.visible = false;
+      this.transformGizmoMode = 'off';
+      return 'off';
+    }
+
+    this.transformControls.camera = this.activeCamera;
+    this.transformControls.setMode(mode);
+    this.transformControls.attach(targetMesh);
+    helper.visible = true;
+    this.requestRender(3);
+    return mode;
+  }
+
+  public getTransformGizmoMode(): TransformGizmoMode {
+    return this.transformGizmoMode;
+  }
+
+  public getTargetMeshForCsg(partId?: string | null): THREE.Mesh | null {
+    if (partId) {
+      const exact = this.meshObjects.get(partId);
+      if (exact) return exact;
+    }
+    if (this.selectedPartId) {
+      const sel = this.meshObjects.get(this.selectedPartId);
+      if (sel) return sel;
+    }
+    const post = this.meshObjects.get('frame_post_front_left');
+    if (post) return post;
+    const first = this.meshObjects.values().next();
+    return first.done ? null : first.value;
+  }
+
+  public registerUpdatedCsgMesh(mesh: THREE.Mesh): void {
+    const id = String(mesh.userData.id ?? mesh.name ?? 'csg_mesh');
+    this.meshObjects.set(id, mesh);
+    mesh.traverse((child) => {
+      if (child instanceof LineSegments2 || child instanceof THREE.LineSegments) {
+        this.edgeObjects.push(child);
+      }
+    });
+    this.requestRender(4);
+  }
+
+  public setRenderEnvironmentPreset(
+    preset: 'studio' | 'daylight' | 'night' | ViewportThemeId,
+  ): void {
+    if (
+      preset === 'studio-daylight' ||
+      preset === 'fusion-light' ||
+      preset === 'dark-slate' ||
+      preset === 'cad-blueprint'
+    ) {
+      this.setViewportTheme(preset);
+      return;
+    }
     if (preset === 'studio') {
-      this.scene.background = this.createPhotoBoothBackground();
-      this.keyLight.color.set('#fffcf5');
-      this.keyLight.intensity = 1.6;
-      this.fillLight.color.set('#a8c7fa');
-      this.fillLight.intensity = 0.75;
-      this.hemiLight.intensity = 0.85;
-      this.renderer.toneMappingExposure = 1.1;
+      this.setViewportTheme('fusion-light');
     } else if (preset === 'daylight') {
-      this.scene.background = new THREE.Color('#cad8e6');
-      this.keyLight.color.set('#fff6dc');
-      this.keyLight.intensity = 2.15;
-      this.fillLight.color.set('#b8d6f5');
-      this.fillLight.intensity = 0.95;
-      this.hemiLight.intensity = 1.05;
-      this.renderer.toneMappingExposure = 1.18;
+      this.setViewportTheme('studio-daylight');
     } else {
-      this.scene.background = new THREE.Color('#090d14');
-      this.keyLight.color.set('#93b5ff');
-      this.keyLight.intensity = 0.48;
-      this.fillLight.color.set('#38bdf8');
-      this.fillLight.intensity = 0.35;
-      this.hemiLight.intensity = 0.32;
-      this.renderer.toneMappingExposure = 1.05;
+      this.setViewportTheme('dark-slate');
       this.ledTargetIntensity = 1;
     }
   }
@@ -2020,7 +2919,8 @@ export class FusionSceneManager {
         mesh.material = partId === this.selectedPartId ? this.highlightMaterial : orig;
         if (mesh.material instanceof THREE.Material) {
           mesh.material.clippingPlanes = planes;
-          if (!mesh.material.transparent) {
+          const isGlass = partId.includes('glass') || partId.includes('blind');
+          if (!isGlass && !mesh.material.transparent) {
             mesh.material.side = this.sectionAnalysisState.enabled ? THREE.DoubleSide : THREE.FrontSide;
             attachCrossHatchSectionShader(
               mesh.material,
@@ -2035,9 +2935,12 @@ export class FusionSceneManager {
       }
 
       const origMat = Array.isArray(orig) ? orig[0] : orig;
-      const isTransparent = Boolean(origMat && 'transparent' in origMat && origMat.transparent);
+      const isTransparent = Boolean(
+        origMat &&
+          (('transparent' in origMat && origMat.transparent) ||
+            ('transmission' in origMat && Number((origMat as THREE.MeshPhysicalMaterial).transmission) > 0)),
+      );
 
-      // Interference red collision highlights take highest priority on junction zones
       if (this.interferenceEnabled) {
         const hasJunctionOverlap =
           partId.includes('corner_cleat') ||
@@ -2057,7 +2960,6 @@ export class FusionSceneManager {
         continue;
       }
 
-      // Component Color Cycling (Shift + N)
       if (this.componentColorCycling && this.simulationHeatmapMode === 'none') {
         const cat = String(mesh.userData.category ?? 'frame');
         const col = pastelByCat[cat] ?? '#93c5fd';
@@ -2073,7 +2975,6 @@ export class FusionSceneManager {
         continue;
       }
 
-      // Zebra Analysis
       if (this.simulationHeatmapMode === 'zebra' && zebraTex) {
         mesh.material = new THREE.MeshStandardMaterial({
           color: new THREE.Color('#ffffff'),
@@ -2136,9 +3037,6 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Autodesk Fusion Simulation & Inspect Workspace: Overlay stress/thermal/modal/draft/zebra/curvature/accessibility/min-radius
-   */
   public setInspectSurfaceMode(mode: InspectAnalysisMode): void {
     this.simulationHeatmapMode = mode;
     if (mode !== 'none') {
@@ -2151,17 +3049,11 @@ export class FusionSceneManager {
     this.setInspectSurfaceMode(mode);
   }
 
-  /**
-   * INSPECT: Component Color Cycling (Shift + N)
-   */
   public setComponentColorCycling(enabled: boolean): void {
     this.componentColorCycling = enabled;
     this.applyMaterialOverlays();
   }
 
-  /**
-   * INSPECT: Interference Check Red 3D Highlight
-   */
   public setInterferenceHighlight(enabled: boolean): { readonly collisionCount: number; readonly volumeCm3: number } {
     this.interferenceEnabled = enabled;
     this.applyMaterialOverlays();
@@ -2171,9 +3063,6 @@ export class FusionSceneManager {
     };
   }
 
-  /**
-   * INSPECT: Real-time 3D Section Analysis (Visual Clipping Plane)
-   */
   public setSectionAnalysis(cfg: {
     readonly enabled: boolean;
     readonly axis: 'x' | 'y' | 'z';
@@ -2218,9 +3107,6 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Display Settings: Object Visibility (Dimensions, Center of Mass, Joints)
-   */
   public setObjectVisibilityFlags(flags: {
     readonly dimensions?: boolean;
     readonly centerOfMass?: boolean;
@@ -2266,16 +3152,23 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * INSPECT: Measure Mode (Key I)
-   */
+  private clearMeasureOverlays(): void {
+    while (this.measureGroup.children.length > 0) {
+      const child = this.measureGroup.children[0]!;
+      this.measureGroup.remove(child);
+      if (child instanceof CSS2DObject) {
+        child.element.remove();
+      } else if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+        child.geometry.dispose();
+      }
+    }
+  }
+
   public setMeasureMode(enabled: boolean): void {
     this.measureModeEnabled = enabled;
     if (!enabled) {
       this.measurePoints = [];
-      while (this.measureGroup.children.length > 0) {
-        this.measureGroup.remove(this.measureGroup.children[0]!);
-      }
+      this.clearMeasureOverlays();
       for (const cb of this.onMeasureCallbacks) cb(null);
     }
   }
@@ -2287,9 +3180,6 @@ export class FusionSceneManager {
     };
   }
 
-  /**
-   * Display Settings: Camera Projection Mode (Perspective / Orthographic / Perspective with Ortho Faces)
-   */
   public setCameraProjectionMode(mode: CameraProjectionMode): void {
     this.cameraProjectionMode = mode;
     if (mode === 'orthographic') {
@@ -2299,9 +3189,6 @@ export class FusionSceneManager {
     }
   }
 
-  /**
-   * Autodesk Fusion Render Workspace: Instant In-Canvas Render PNG download
-   */
   public captureViewportScreenshot(filename = 'Fusion360_Cortizo_Render.png'): string | null {
     if (this.isDisposed) return null;
     this.renderer.render(this.scene, this.activeCamera);
@@ -2313,9 +3200,6 @@ export class FusionSceneManager {
     return dataUrl;
   }
 
-  /**
-   * Switch left-button 3D navigation tool (Orbit / Pan / Zoom)
-   */
   public setNavigationMode(mode: 'orbit' | 'pan' | 'zoom'): void {
     if (mode === 'orbit') {
       this.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
@@ -2326,9 +3210,59 @@ export class FusionSceneManager {
     }
   }
 
+  public getModelGroup(): THREE.Group {
+    return this.rootModelGroup;
+  }
+
   /**
-   * Focus camera squarely onto selected part or front elevation
+   * Smooth 300ms Quaternion SLERP camera animation with automatic Zoom-to-Fit
    */
+  public animateCameraToView(
+    targetPos: THREE.Vector3,
+    targetLookAt: THREE.Vector3,
+    durationSec = 0.3,
+  ): void {
+    const startPos = this.activeCamera.position.clone();
+    const startTarget = this.controls.target.clone();
+
+    const startOffset = startPos.clone().sub(startTarget);
+    const endOffset = targetPos.clone().sub(targetLookAt);
+    const startDist = Math.max(100, startOffset.length());
+    const endDist = Math.max(100, endOffset.length());
+
+    const baseAxis = new THREE.Vector3(0, 0, 1);
+    const startQuat = new THREE.Quaternion().setFromUnitVectors(
+      baseAxis,
+      startOffset.clone().normalize(),
+    );
+    const endQuat = new THREE.Quaternion().setFromUnitVectors(
+      baseAxis,
+      endOffset.clone().normalize(),
+    );
+
+    if (this.isSoftwareGl || durationSec <= 0.01) {
+      this.controls.target.copy(targetLookAt);
+      this.activeCamera.position.copy(targetPos);
+      this.controls.update();
+      this.notifyCameraChange();
+      this.requestRender(3);
+      return;
+    }
+
+    this.cameraTransition = {
+      startPos,
+      endPos: targetPos.clone(),
+      startTarget,
+      endTarget: targetLookAt.clone(),
+      startQuat,
+      endQuat,
+      startDist,
+      endDist,
+      elapsedSec: 0,
+      durationSec,
+    };
+  }
+
   public lookAtPart(partId: string | null): void {
     if (partId) {
       const mesh = this.meshObjects.get(partId);
@@ -2339,19 +3273,18 @@ export class FusionSceneManager {
         const size = new THREE.Vector3();
         box.getSize(size);
         const maxDim = Math.max(size.x, size.y, size.z, 400);
-        this.controls.target.copy(center);
-        this.activeCamera.position.set(center.x + maxDim * 1.4, center.y + maxDim * 0.9, center.z + maxDim * 1.6);
-        this.controls.update();
-        this.notifyCameraChange();
+        const nextPos = new THREE.Vector3(
+          center.x + maxDim * 1.4,
+          center.y + maxDim * 0.9,
+          center.z + maxDim * 1.6,
+        );
+        this.animateCameraToView(nextPos, center, 0.3);
         return;
       }
     }
     this.setCameraView('front');
   }
 
-  /**
-   * Self-healing diagnostics check for core WebGL/Scene/Controls bindings
-   */
   public getDiagnostics(): { readonly ok: boolean; readonly meshCount: number; readonly rendererReady: boolean } {
     return {
       ok: !this.isDisposed && this.meshObjects.size > 0 && Boolean(this.renderer.domElement),
@@ -2360,41 +3293,47 @@ export class FusionSceneManager {
     };
   }
 
-  /**
-   * Camera View presets (Home, Top, Front, Right, Left, Back, Bottom)
-   */
   public setCameraView(view: 'home' | 'top' | 'front' | 'right' | 'left' | 'back' | 'bottom'): void {
-    const { widthMm, depthMm, frontHeightMm, ridgeHeightMm } = this.currentParams;
-    const target = new THREE.Vector3(widthMm / 2, (frontHeightMm + ridgeHeightMm) / 4, depthMm / 2);
-    this.controls.target.copy(target);
+    const box = new THREE.Box3().setFromObject(this.rootModelGroup);
+    const target = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    if (!box.isEmpty()) {
+      box.getCenter(target);
+      box.getSize(size);
+    } else {
+      const { widthMm, depthMm, frontHeightMm, ridgeHeightMm } = this.currentParams;
+      target.set(widthMm / 2, (frontHeightMm + ridgeHeightMm) / 4, depthMm / 2);
+      size.set(widthMm, ridgeHeightMm, depthMm);
+    }
 
-    const distance = Math.max(widthMm, depthMm, ridgeHeightMm) * 1.5;
+    const distance = Math.max(size.x, size.y, size.z, 2500) * 1.45;
+    const nextPos = new THREE.Vector3();
 
     switch (view) {
-      case 'home': // Isometric
-        this.activeCamera.position.set(
+      case 'home':
+        nextPos.set(
           target.x + distance * 0.72,
           target.y + distance * 0.58,
           target.z + distance * 0.85,
         );
         break;
       case 'top':
-        this.activeCamera.position.set(target.x, target.y + distance * 1.4, target.z + 1);
+        nextPos.set(target.x, target.y + distance * 1.4, target.z + 10);
         break;
       case 'front':
-        this.activeCamera.position.set(target.x, target.y, target.z + distance * 1.3);
+        nextPos.set(target.x, target.y, target.z + distance * 1.3);
         break;
       case 'back':
-        this.activeCamera.position.set(target.x, target.y, target.z - distance * 1.3);
+        nextPos.set(target.x, target.y, target.z - distance * 1.3);
         break;
       case 'right':
-        this.activeCamera.position.set(target.x + distance * 1.3, target.y, target.z);
+        nextPos.set(target.x + distance * 1.3, target.y, target.z);
         break;
       case 'left':
-        this.activeCamera.position.set(target.x - distance * 1.3, target.y, target.z);
+        nextPos.set(target.x - distance * 1.3, target.y, target.z);
         break;
       case 'bottom':
-        this.activeCamera.position.set(target.x, target.y - distance * 1.4, target.z + 1);
+        nextPos.set(target.x, target.y - distance * 1.4, target.z + 10);
         break;
     }
 
@@ -2402,13 +3341,9 @@ export class FusionSceneManager {
       this.setProjection(view === 'home' ? 'perspective' : 'orthographic');
     }
 
-    this.controls.update();
-    this.notifyCameraChange();
+    this.animateCameraToView(nextPos, target, 0.3);
   }
 
-  /**
-   * Switch between Perspective and Orthographic camera
-   */
   public setProjection(mode: 'perspective' | 'orthographic'): void {
     if ((mode === 'orthographic') === this.isOrtho) return;
     this.isOrtho = mode === 'orthographic';
@@ -2425,9 +3360,13 @@ export class FusionSceneManager {
 
     this.activeCamera.position.copy(prevPos);
     this.controls.object = this.activeCamera;
+    this.transformControls.camera = this.activeCamera;
+    if (this.renderPass) this.renderPass.camera = this.activeCamera;
+    if (this.gtaoPass) this.gtaoPass.camera = this.activeCamera;
     this.controls.target.copy(prevTarget);
     this.controls.update();
     this.notifyCameraChange();
+    this.requestRender(3);
   }
 
   private updateOrthoFrustum(): void {
@@ -2444,9 +3383,6 @@ export class FusionSceneManager {
     this.orthoCamera.updateProjectionMatrix();
   }
 
-  /**
-   * Import external .STL / .OBJ / .STEP / .STP 3D file onto virtual floor Y=0
-   */
   public import3dFile(fileName: string, buffer: ArrayBuffer): LoadedCadAssemblyResult {
     const { widthMm, depthMm } = this.currentParams;
     const result = loadExternalCadAssembly(fileName, buffer, widthMm * 0.5, depthMm * 0.5);
@@ -2457,7 +3393,7 @@ export class FusionSceneManager {
         const partId = String(child.userData.id ?? child.name);
         this.meshObjects.set(partId, child);
         this.originalMaterials.set(partId, child.material);
-      } else if (child instanceof THREE.LineSegments) {
+      } else if (child instanceof THREE.LineSegments || child instanceof LineSegments2) {
         this.edgeObjects.push(child);
       }
     });
@@ -2512,7 +3448,7 @@ export class FusionSceneManager {
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const materialName =
       String(mesh.userData.system ?? '') ||
-      (mat instanceof THREE.MeshPhysicalMaterial ? 'MeshPhysical (PBR)' : 'MeshStandard (PBR)');
+      (mat instanceof THREE.MeshPhysicalMaterial ? 'MeshPhysical (IZOS PBR)' : 'MeshStandard (PBR)');
 
     return {
       widthMm: Math.round(size.x * 10) / 10,
@@ -2523,16 +3459,10 @@ export class FusionSceneManager {
     };
   }
 
-  /**
-   * Zoom Extents (Fit all in view)
-   */
   public zoomExtents(): void {
     this.setCameraView('home');
   }
 
-  /**
-   * Orbit Step (from ViewCube arrows)
-   */
   public rotateStep(dAzimuthDeg: number, dPolarDeg: number): void {
     const azRad = THREE.MathUtils.degToRad(dAzimuthDeg);
     const polRad = THREE.MathUtils.degToRad(dPolarDeg);
@@ -2549,17 +3479,26 @@ export class FusionSceneManager {
     offset.y = radius * Math.cos(phi);
     offset.z = radius * Math.sin(phi) * Math.cos(theta);
 
-    this.activeCamera.position.copy(this.controls.target).add(offset);
-    this.controls.update();
-    this.notifyCameraChange();
+    const nextPos = this.controls.target.clone().add(offset);
+    this.animateCameraToView(nextPos, this.controls.target.clone(), 0.25);
   }
 
   /**
-   * Set direction from ViewCube face click
+   * Set direction from ViewCube face/edge/corner click with smooth 300ms SLERP + Auto Zoom-to-Fit
    */
   public setCameraDirection(dx: number, dy: number, dz: number): void {
-    const target = this.controls.target;
-    const dist = this.activeCamera.position.distanceTo(target);
+    const box = new THREE.Box3().setFromObject(this.rootModelGroup);
+    const target = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    if (!box.isEmpty()) {
+      box.getCenter(target);
+      box.getSize(size);
+    } else {
+      target.copy(this.controls.target);
+      size.set(this.currentParams.widthMm, this.currentParams.ridgeHeightMm, this.currentParams.depthMm);
+    }
+
+    const fitDist = Math.max(size.x, size.y, size.z, 2500) * 1.42;
     const dir = new THREE.Vector3(dx, dy, dz).normalize();
 
     if (this.cameraProjectionMode === 'perspective-ortho-faces') {
@@ -2568,9 +3507,8 @@ export class FusionSceneManager {
       this.setProjection(alignedOrthoFace ? 'orthographic' : 'perspective');
     }
 
-    this.activeCamera.position.copy(target).addScaledVector(dir, dist);
-    this.controls.update();
-    this.notifyCameraChange();
+    const nextPos = target.clone().addScaledVector(dir, fitDist);
+    this.animateCameraToView(nextPos, target, 0.3);
   }
 
   private notifyCameraChange(): void {
@@ -2700,7 +3638,6 @@ export class FusionSceneManager {
       }
     });
 
-    // Pointer Move for raycasting coordinates + live 3D dimension dragging
     el.addEventListener('pointermove', (evt) => {
       updateMouseFromEvent(evt);
       this.raycaster.setFromCamera(this.mouse, this.activeCamera);
@@ -2745,7 +3682,6 @@ export class FusionSceneManager {
         return;
       }
 
-      // Hover highlight on 3D drag handles
       if (this.dimensionHandles.length > 0) {
         const hoverHits = this.raycaster.intersectObjects(this.dimensionHandles, false);
         const nextHover = hoverHits.length > 0 ? (hoverHits[0]!.object as THREE.Mesh) : null;
@@ -2761,7 +3697,6 @@ export class FusionSceneManager {
         this.hoveredHandle = nextHover;
       }
 
-      // Hover highlight on 3D CAD meshes (gentle emissive cyan tint)
       const hoverMeshes: THREE.Mesh[] = [];
       this.rootModelGroup.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.visible) hoverMeshes.push(obj);
@@ -2787,6 +3722,7 @@ export class FusionSceneManager {
           }
         }
         this.hoveredPartId = nextHoveredId;
+        this.requestRender(2);
       }
 
       const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -2798,7 +3734,6 @@ export class FusionSceneManager {
       }
     });
 
-    // Pointer Click for selecting parts
     el.addEventListener('click', (evt) => {
       if (this.suppressNextClick) {
         this.suppressNextClick = false;
@@ -2818,9 +3753,7 @@ export class FusionSceneManager {
         const hitPt = intersects[0]!.point.clone();
         if (this.measurePoints.length >= 2) {
           this.measurePoints = [];
-          while (this.measureGroup.children.length > 0) {
-            this.measureGroup.remove(this.measureGroup.children[0]!);
-          }
+          this.clearMeasureOverlays();
         }
         this.measurePoints.push(hitPt);
         const dot = new THREE.Mesh(
@@ -2829,6 +3762,7 @@ export class FusionSceneManager {
         );
         dot.position.copy(hitPt);
         this.measureGroup.add(dot);
+        this.requestRender(2);
 
         if (this.measurePoints.length === 2) {
           const a = this.measurePoints[0]!;
@@ -2836,15 +3770,54 @@ export class FusionSceneManager {
           const lineGeo = new THREE.BufferGeometry().setFromPoints([a, b]);
           const line = new THREE.Line(
             lineGeo,
-            new THREE.LineBasicMaterial({ color: '#38bdf8', depthTest: false }),
+            new THREE.LineBasicMaterial({ color: '#0098ff', depthTest: false }),
           );
           this.measureGroup.add(line);
+
           const dx = Math.round(Math.abs(b.x - a.x));
           const dy = Math.round(Math.abs(b.y - a.y));
           const dz = Math.round(Math.abs(b.z - a.z));
           const dist = Math.round(a.distanceTo(b) * 10) / 10;
           const horiz = Math.sqrt(dx * dx + dz * dz);
           const angleDeg = Math.round((Math.atan2(dy, Math.max(0.001, horiz)) * 180) / Math.PI * 10) / 10;
+
+          // Floating 3D CSS2DRenderer Dimension Badge with 1-click clipboard copy
+          const badgeEl = document.createElement('div');
+          badgeEl.style.pointerEvents = 'auto';
+          badgeEl.style.background = 'rgba(20, 22, 28, 0.94)';
+          badgeEl.style.border = '1px solid #0098ff';
+          badgeEl.style.color = '#f1f5f9';
+          badgeEl.style.padding = '4px 8px';
+          badgeEl.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+          badgeEl.style.fontSize = '11px';
+          badgeEl.style.boxShadow = '0 6px 18px rgba(0,0,0,0.4)';
+          badgeEl.style.whiteSpace = 'nowrap';
+          badgeEl.style.cursor = 'pointer';
+          badgeEl.title = 'Kliknutím zkopírujete rozměr do schránky';
+
+          const mainSpan = document.createElement('strong');
+          mainSpan.style.color = '#38bdf8';
+          mainSpan.textContent = `${dist.toFixed(1)} mm`;
+
+          const subSpan = document.createElement('span');
+          subSpan.style.color = '#94a3b8';
+          subSpan.style.marginLeft = '6px';
+          subSpan.style.fontSize = '10px';
+          subSpan.textContent = `Δ(${dx}, ${dy}, ${dz}) · ${angleDeg}°`;
+
+          badgeEl.appendChild(mainSpan);
+          badgeEl.appendChild(subSpan);
+          badgeEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            void navigator.clipboard?.writeText(`${dist.toFixed(1)} mm (dx=${dx}, dy=${dy}, dz=${dz}, ${angleDeg} deg)`);
+            mainSpan.textContent = `${dist.toFixed(1)} mm ✓`;
+          });
+
+          const labelObj = new CSS2DObject(badgeEl);
+          labelObj.position.copy(a).lerp(b, 0.5).add(new THREE.Vector3(0, 65, 0));
+          this.measureGroup.add(labelObj);
+          this.requestRender(3);
+
           for (const cb of this.onMeasureCallbacks) {
             cb({
               pointA: [Math.round(a.x), Math.round(a.y), Math.round(a.z)],
@@ -2865,6 +3838,11 @@ export class FusionSceneManager {
         const partId = topHit.userData.id as string | undefined;
         if (partId) {
           this.highlightPart(partId);
+          if (this.transformGizmoMode !== 'off') {
+            this.transformControls.attach(topHit);
+            this.transformControls.getHelper().visible = true;
+          }
+          this.requestRender(2);
           for (const cb of this.onPickCallbacks) {
             cb(partId);
           }
@@ -2873,21 +3851,25 @@ export class FusionSceneManager {
       }
 
       this.highlightPart(null);
+      if (this.transformGizmoMode !== 'off') {
+        this.transformControls.detach();
+        this.transformControls.getHelper().visible = false;
+      }
+      this.requestRender(2);
       for (const cb of this.onPickCallbacks) {
         cb(null);
       }
     });
 
-    // Controls change
     this.controls.addEventListener('change', () => {
       this.notifyCameraChange();
+      this.requestRender(2);
     });
 
-    // Resize
-    const resizeObserver = new ResizeObserver(() => {
+    this.resizeObserver = new ResizeObserver(() => {
       this.handleResize();
     });
-    resizeObserver.observe(this.container);
+    this.resizeObserver.observe(this.container);
   }
 
   private handleResize(): void {
@@ -2902,24 +3884,63 @@ export class FusionSceneManager {
       this.updateOrthoFrustum();
     }
 
+    for (const lMat of this.edgeMaterials) {
+      lMat.resolution.set(width, height);
+    }
+
     this.renderer.setSize(width, height);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.performanceGuard.getQualitySettings().pixelRatio);
+      this.composer.setSize(width, height);
+      this.gtaoPass?.setSize(width, height);
+    }
+    this.labelRenderer.setSize(width, height);
+    this.requestRender(2);
   }
 
   private startLoop(): void {
+    const _interpQuat = new THREE.Quaternion();
+    const _interpDir = new THREE.Vector3();
+    const _baseAxis = new THREE.Vector3(0, 0, 1);
+
     const loop = () => {
       if (this.isDisposed) return;
       const dt = Math.min(0.05, this.kinematicClock.getDelta() || 0.016);
 
-      // Smooth damped animation for interactive sliding sashes
+      let anyAnimating = false;
+
+      // Smooth 300ms Quaternion SLERP camera transition
+      if (this.cameraTransition) {
+        anyAnimating = true;
+        const tr = this.cameraTransition;
+        tr.elapsedSec += dt;
+        const rawT = Math.min(1, tr.elapsedSec / tr.durationSec);
+        const ease = 1 - Math.pow(1 - rawT, 3);
+
+        this.controls.target.lerpVectors(tr.startTarget, tr.endTarget, ease);
+        _interpQuat.slerpQuaternions(tr.startQuat, tr.endQuat, ease);
+        const dist = THREE.MathUtils.lerp(tr.startDist, tr.endDist, ease);
+        _interpDir.copy(_baseAxis).applyQuaternion(_interpQuat).multiplyScalar(dist);
+        this.activeCamera.position.copy(this.controls.target).add(_interpDir);
+
+        if (rawT >= 1) {
+          this.controls.target.copy(tr.endTarget);
+          this.activeCamera.position.copy(tr.endPos);
+          this.cameraTransition = null;
+        }
+        this.notifyCameraChange();
+      }
+
       if (Math.abs(this.sliderCurrentRatio - this.sliderTargetRatio) > 0.001) {
+        anyAnimating = true;
         this.sliderCurrentRatio = THREE.MathUtils.damp(this.sliderCurrentRatio, this.sliderTargetRatio, 7, dt);
         for (const item of this.movableSliderParts) {
           item.mesh.position.x = item.baseX + item.travelX * this.sliderCurrentRatio;
         }
       }
 
-      // Smooth damped animation for skylight vent (Hautau FL 190)
       if (this.skylightVentPivot && Math.abs(this.ventCurrentRatio - this.ventTargetRatio) > 0.001) {
+        anyAnimating = true;
         this.ventCurrentRatio = THREE.MathUtils.damp(this.ventCurrentRatio, this.ventTargetRatio, 6, dt);
         this.skylightVentPivot.mesh.rotation.x =
           this.skylightVentPivot.basePitchRad - this.ventCurrentRatio * 0.28;
@@ -2927,8 +3948,8 @@ export class FusionSceneManager {
           this.skylightVentPivot.baseY + this.ventCurrentRatio * 110;
       }
 
-      // Smooth damped animation for motorized ZIP screen blinds
       if (Math.abs(this.screenCurrentRatio - this.screenTargetRatio) > 0.001) {
+        anyAnimating = true;
         this.screenCurrentRatio = THREE.MathUtils.damp(this.screenCurrentRatio, this.screenTargetRatio, 5.5, dt);
         for (const panel of this.screenBlindPanels) {
           panel.mesh.visible = this.screenCurrentRatio > 0.01;
@@ -2938,8 +3959,8 @@ export class FusionSceneManager {
         }
       }
 
-      // Smooth damped animation for warm 3000K LED rafter strips
       if (Math.abs(this.ledCurrentIntensity - this.ledTargetIntensity) > 0.002) {
+        anyAnimating = true;
         this.ledCurrentIntensity = THREE.MathUtils.damp(this.ledCurrentIntensity, this.ledTargetIntensity, 8, dt);
         for (const mat of this.ledStripMaterials) {
           mat.emissiveIntensity = this.ledCurrentIntensity * 2.2;
@@ -2949,8 +3970,8 @@ export class FusionSceneManager {
         }
       }
 
-      // Smooth damped Auto Explode assembly separation (Animation workspace)
       if (Math.abs(this.explodeCurrentRatio - this.explodeTargetRatio) > 0.001) {
+        anyAnimating = true;
         this.explodeCurrentRatio = THREE.MathUtils.damp(this.explodeCurrentRatio, this.explodeTargetRatio, 6.5, dt);
         const exp = this.explodeCurrentRatio;
         const roofGrp = this.categoryGroups.get('roof');
@@ -2959,16 +3980,37 @@ export class FusionSceneManager {
         const sashGrp = this.categoryGroups.get('sash');
         const doorGrp = this.categoryGroups.get('door');
         const hwGrp = this.categoryGroups.get('hardware');
-        if (roofGrp) roofGrp.position.set(0, exp * 950, 0);
-        if (glassGrp) glassGrp.position.set(0, exp * 1650, 0);
-        if (gasketGrp) gasketGrp.position.set(0, exp * 550, 0);
-        if (sashGrp) sashGrp.position.set(0, 0, exp * 1150);
-        if (doorGrp) doorGrp.position.set(exp * 950, 0, 0);
-        if (hwGrp) hwGrp.position.set(0, exp * 250, exp * 480);
+        const frameGrp = this.categoryGroups.get('frame');
+        if (roofGrp) roofGrp.position.set(0, exp * 980, 0);
+        if (glassGrp) glassGrp.position.set(0, exp * 1680, exp * 360);
+        if (gasketGrp) gasketGrp.position.set(0, exp * 580, exp * 220);
+        if (sashGrp) sashGrp.position.set(0, 0, exp * 1180);
+        if (doorGrp) doorGrp.position.set(exp * 980, 0, exp * 300);
+        if (hwGrp) hwGrp.position.set(-exp * 320, exp * 260, exp * 520);
+        if (frameGrp) frameGrp.position.set(-exp * 360, 0, -exp * 260);
       }
 
-      this.controls.update();
-      this.renderer.render(this.scene, this.activeCamera);
+      if (anyAnimating) {
+        this.performanceGuard.requestRender(2);
+      }
+
+      // Render-on-Demand: 0 % CPU/GPU load when scene and camera are stationary
+      if (this.performanceGuard.shouldRenderFrame()) {
+        this.controls.update();
+        const quality = this.performanceGuard.getQualitySettings();
+        const useComposer =
+          !this.isSoftwareGl && this.composer !== null && quality.qualityMode !== 'eco';
+        if (useComposer && this.composer) {
+          if (this.renderPass) this.renderPass.camera = this.activeCamera;
+          if (this.gtaoPass) this.gtaoPass.camera = this.activeCamera;
+          this.composer.render();
+        } else {
+          this.renderer.render(this.scene, this.activeCamera);
+        }
+        this.labelRenderer.render(this.scene, this.activeCamera);
+        this.performanceGuard.recordFrameAndAdapt(this.renderer, this.keyLight);
+      }
+
       this.animationFrameId = requestAnimationFrame(loop);
     };
     loop();
@@ -2980,13 +4022,44 @@ export class FusionSceneManager {
       window.removeEventListener('pointerup', this.windowPointerUpHandler);
       this.windowPointerUpHandler = null;
     }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+
+    if (this.contextLostHandler) {
+      this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLostHandler);
+      this.contextLostHandler = null;
+    }
+    if (this.contextRestoredHandler) {
+      this.renderer.domElement.removeEventListener('webglcontextrestored', this.contextRestoredHandler);
+      this.contextRestoredHandler = null;
+    }
+
     if (this.animationFrameId !== null) {
       cancelAnimationFrame(this.animationFrameId);
     }
+
+    this.transformControls.detach();
+    this.transformControls.dispose();
+    this.clearMeasureOverlays();
+    disposeObject3D(this.scene, { preserveTextures: this.getPreservedTextures() });
+
+    this.backgroundTexture?.dispose();
     this.studioEnvTexture?.dispose();
     this.zebraEnvMap?.dispose();
+    for (const tex of this.textureCache.values()) {
+      tex.dispose();
+    }
+    this.textureCache.clear();
+    for (const lMat of this.edgeMaterials) {
+      lMat.dispose();
+    }
+    this.edgeMaterials.length = 0;
+    this.disposePostProcessing();
     this.controls.dispose();
     this.renderer.dispose();
+    if (this.labelRenderer.domElement.parentElement) {
+      this.labelRenderer.domElement.parentElement.removeChild(this.labelRenderer.domElement);
+    }
     if (this.renderer.domElement.parentElement) {
       this.renderer.domElement.parentElement.removeChild(this.renderer.domElement);
     }

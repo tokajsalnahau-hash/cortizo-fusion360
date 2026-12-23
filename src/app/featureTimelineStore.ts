@@ -5,6 +5,16 @@ export const MEASUREMENT_PINS_STORAGE_KEY = 'cad808_measurement_pins_v1';
 
 export type FeatureTimelineKind = 'window' | 'shaped_frame' | 'sketch_extrude' | 'sketch_revolve';
 
+export interface CsgFeatureReplaySpec {
+  readonly targetPartId: string;
+  readonly plane: 'XY' | 'XZ' | 'YZ';
+  readonly operation: 'extrude' | 'revolve';
+  readonly csgOperation: 'join' | 'cut';
+  readonly depthOrAngle: number;
+  readonly points: readonly { readonly id: string; readonly x: number; readonly y: number; readonly fixed?: boolean }[];
+  readonly lines: readonly { readonly id: string; readonly p1: string; readonly p2: string }[];
+}
+
 export interface FeatureTimelineItem {
   readonly id: string;
   readonly name: string;
@@ -16,6 +26,7 @@ export interface FeatureTimelineItem {
   readonly memberCount?: number;
   readonly approximate?: boolean;
   readonly warningLabelCs?: string | null;
+  readonly csgSpec?: CsgFeatureReplaySpec;
   readonly createdAtIso: string;
 }
 

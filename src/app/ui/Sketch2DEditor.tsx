@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Check, Circle, Minus, PenTool, Ruler, Scissors, Square } from 'lucide-react';
+import type { BooleanCsgOperation } from '../../engine/BooleanEngine';
 import { solveSketch2D } from '../../extensions/constraintSolver2d';
 import type {
   SketchConstraint2D,
@@ -15,6 +16,7 @@ export type SketchFinishOperation = 'extrude' | 'revolve';
 export interface FinishedSketchProfile {
   readonly plane: SketchPlaneId;
   readonly operation: SketchFinishOperation;
+  readonly csgOperation?: BooleanCsgOperation;
   readonly depthOrAngle: number;
   readonly points: readonly SketchPoint2D[];
   readonly lines: readonly SketchLine2D[];
@@ -24,6 +26,7 @@ export interface FinishedSketchProfile {
 
 export interface Sketch2DEditorProps {
   readonly isDark: boolean;
+  readonly targetPartLabel?: string | null;
   readonly onFinishSketch?: (profile: FinishedSketchProfile) => void;
 }
 
@@ -54,7 +57,7 @@ const INITIAL_CONSTRAINTS: SketchConstraint2D[] = [
  * Arc, Trim, Dimension (D), živé tažení bodů s řešením vazeb coincident/parallel/
  * perpendicular/distance, indikátor stupňů volnosti a předání do Extrude/Revolve.
  */
-export function Sketch2DEditor({ isDark, onFinishSketch }: Sketch2DEditorProps) {
+export function Sketch2DEditor({ isDark, targetPartLabel, onFinishSketch }: Sketch2DEditorProps) {
   const [plane, setPlane] = useState<SketchPlaneId>('XY');
   const [tool, setTool] = useState<SketchToolId>('line');
   const [points, setPoints] = useState<SketchPoint2D[]>(INITIAL_POINTS);
@@ -62,6 +65,7 @@ export function Sketch2DEditor({ isDark, onFinishSketch }: Sketch2DEditorProps) 
   const [constraints, setConstraints] = useState<SketchConstraint2D[]>(INITIAL_CONSTRAINTS);
   const [dimValue, setDimValue] = useState(160);
   const [operation, setOperation] = useState<SketchFinishOperation>('extrude');
+  const [csgOperation, setCsgOperation] = useState<BooleanCsgOperation>('join');
   const [depthOrAngle, setDepthOrAngle] = useState(40);
   const [circles, setCircles] = useState<ReadonlyArray<{ id: string; cx: number; cy: number; r: number }>>([]);
   const [arcs, setArcs] = useState<ReadonlyArray<{ id: string; x1: number; y1: number; x2: number; y2: number }>>([]);
@@ -347,8 +351,22 @@ export function Sketch2DEditor({ isDark, onFinishSketch }: Sketch2DEditorProps) 
         </button>
       </section>
 
-      {/* Operace po dokončení skici */}
+      {/* Operace po dokončení skici (CSG Boolean Join / Cut) */}
       <section className="space-y-2 px-3 py-2.5">
+        {targetPartLabel && (
+          <div
+            className={`flex items-center justify-between rounded border px-2 py-1 text-[10px] ${
+              isDark
+                ? 'border-[#2c3442] bg-[#141922] text-slate-300'
+                : 'border-slate-300 bg-slate-100 text-slate-700'
+            }`}
+          >
+            <span className={mutedCls}>Cílový 3D díl:</span>
+            <span className="max-w-[160px] truncate font-mono font-semibold text-[#38bdf8]">
+              {targetPartLabel}
+            </span>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-1.5">
           <select
             aria-label="Operace pro dokončení skici"
@@ -372,6 +390,32 @@ export function Sketch2DEditor({ isDark, onFinishSketch }: Sketch2DEditorProps) 
             }`}
           />
         </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="sketch-csg-join-btn"
+            onClick={() => setCsgOperation('join')}
+            className={`cursor-pointer rounded border px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+              csgOperation === 'join'
+                ? 'border-emerald-500 bg-emerald-950/70 text-emerald-200'
+                : `${borderCls} ${cardBg} ${mutedCls}`
+            }`}
+          >
+            Join (+ Přidat)
+          </button>
+          <button
+            type="button"
+            data-testid="sketch-csg-cut-btn"
+            onClick={() => setCsgOperation('cut')}
+            className={`cursor-pointer rounded border px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+              csgOperation === 'cut'
+                ? 'border-rose-500 bg-rose-950/70 text-rose-200'
+                : `${borderCls} ${cardBg} ${mutedCls}`
+            }`}
+          >
+            Cut (− Odebrat)
+          </button>
+        </div>
         <button
           type="button"
           data-testid="finish-sketch-btn"
@@ -379,6 +423,7 @@ export function Sketch2DEditor({ isDark, onFinishSketch }: Sketch2DEditorProps) 
             onFinishSketch?.({
               plane,
               operation,
+              csgOperation,
               depthOrAngle,
               points,
               lines,
@@ -386,10 +431,18 @@ export function Sketch2DEditor({ isDark, onFinishSketch }: Sketch2DEditorProps) 
               dofStatus,
             })
           }
-          className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+          className={`inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium text-white ${
+            csgOperation === 'cut'
+              ? 'bg-rose-600 hover:bg-rose-500'
+              : 'bg-emerald-600 hover:bg-emerald-500'
+          }`}
         >
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
-          Finish Sketch ({operation === 'extrude' ? `Extrude ${depthOrAngle} mm` : `Revolve ${depthOrAngle}°`})
+          Finish Sketch (
+          {operation === 'extrude'
+            ? `Extrude ${csgOperation === 'cut' ? 'Cut' : 'Join'} ${depthOrAngle} mm`
+            : `Revolve ${csgOperation === 'cut' ? 'Cut' : 'Join'} ${depthOrAngle}°`}
+          )
         </button>
       </section>
     </div>
